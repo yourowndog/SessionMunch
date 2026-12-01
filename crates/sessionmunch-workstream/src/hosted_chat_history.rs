@@ -110,6 +110,18 @@ fn valid_id(value: Option<&Value>) -> Option<String> {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+/// Canonical visible text for every hosted-chat path (account export,
+/// observed turns, capture host): the canonical scrub, then CRLF -> LF and
+/// trailing whitespace removed. One definition so the same visible message
+/// always yields the same sanitized content and revision hash.
+pub(crate) fn canonical_visible_text(sanitizer: &Sanitizer, raw: &str) -> String {
+    sanitizer
+        .scrub(raw)
+        .replace("\r\n", "\n")
+        .trim_end()
+        .to_owned()
+}
+
 fn time(value: Option<&Value>) -> Option<String> {
     let value = value?;
     if let Some(text) = value.as_str() {
@@ -254,7 +266,7 @@ fn parse_chat(
                 }
             }
         };
-        let content = sanitizer.scrub(&text);
+        let content = canonical_visible_text(sanitizer, &text);
         if content.trim().is_empty() {
             continue;
         }
@@ -471,7 +483,7 @@ pub fn read_observed_visible_turns(
             no_message_id += 1;
             continue;
         };
-        let content = sanitizer.scrub(&turn.text);
+        let content = canonical_visible_text(sanitizer, &turn.text);
         if content.trim().is_empty() {
             empty += 1;
             continue;

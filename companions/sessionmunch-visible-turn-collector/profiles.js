@@ -9,6 +9,7 @@ globalThis.__sessionmunchProfiles = {
     streamingSelectors: { assistant: '[data-is-streaming="true"]' },
     finalSelectors: { assistant: '[data-is-streaming="false"]' },
     defaultFinality: { user: "final" },
+    authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)
   },
   chatgpt: {
     conversationIdPattern: "/c/([0-9a-fA-F-]{36})",
@@ -17,5 +18,6 @@ globalThis.__sessionmunchProfiles = {
     textSelector: ":scope > div", // UNVERIFIED: body element next to the heading
     globalStreamingSelector: '[data-testid="stop-button"]', // UNVERIFIED (absent when idle)
     defaultFinality: { user: "final", assistant: "unknown" },
+    authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)
   },
 };

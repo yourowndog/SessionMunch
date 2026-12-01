@@ -1050,6 +1050,7 @@ fn observed_visible_turns_converge_with_export_and_replay() {
     drop(hub);
 }
 
+#[cfg(unix)]
 fn native_frames(messages: &[serde_json::Value]) -> Vec<u8> {
     let mut out = Vec::new();
     for message in messages {
@@ -1061,7 +1062,8 @@ fn native_frames(messages: &[serde_json::Value]) -> Vec<u8> {
 }
 
 /// Run one `capture-host serve` process (a browser connection) and return the
-/// decoded reply frames. Stdout must contain nothing but frames.
+/// decoded reply frames. Unix-only like the host. Stdout must contain nothing but frames.
+#[cfg(unix)]
 fn capture_host_session(
     data: &Path,
     home: &Path,
@@ -1100,6 +1102,7 @@ fn capture_host_session(
 /// trailing whitespace. Provisional observations stay in their own lane: the
 /// importer refuses them, they never reach the hub, and reconciliation is a
 /// report only.
+#[cfg(unix)]
 #[test]
 fn capture_host_canonical_converges_with_export_and_provisional_stays_quarantined() {
     use std::os::unix::fs::PermissionsExt as _;

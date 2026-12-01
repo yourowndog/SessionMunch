@@ -9,15 +9,15 @@
 //! - provisional: `sessionmunch.provisional-visible-turn.v1`, for surfaces
 //!   without native message IDs; never imported, searched, summarized or used
 //!   as a cursor. `occurred_at` is always null.
+use crate::hosted_chat_history::canonical_visible_text;
 use crate::{HostedChatExport, OBSERVED_TURN_SCHEMA};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use sessionmunch_core::{Sanitizer, truncate_utf8_bytes};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -55,6 +55,12 @@ pub fn read_frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>> {
 /// # Errors
 /// Propagates I/O errors.
 pub fn write_frame(writer: &mut impl Write, payload: &[u8]) -> Result<()> {
+    if payload.len() > MAX_FRAME_BYTES {
+        bail!(
+            "outbound frame of {} bytes exceeds {MAX_FRAME_BYTES}",
+            payload.len()
+        );
+    }
     let len = u32::try_from(payload.len()).context("frame too large")?;
     writer.write_all(&len.to_ne_bytes())?;
     writer.write_all(payload)?;
@@ -113,6 +119,12 @@ pub enum Inbound {
     Hello {
         /// Must equal [`CAPTURE_PROTOCOL`].
         protocol: String,
+        /// Optional extension version (accepted, not trusted, not stored).
+        #[serde(default)]
+        extension_version: Option<String>,
+        /// Optional origins the extension currently holds (accepted, ignored).
+        #[serde(default)]
+        active_origins: Option<Vec<String>>,
     },
     /// A turn carrying a native message UUID (canonical lane).
     Turn {
@@ -127,6 +139,23 @@ pub enum Inbound {
         seq: u64,
         /// The raw observation.
         record: RawProvisionalTurn,
+    },
+    /// Content-free notice that the browser lost `lost_count` observations
+    /// (never text); recorded durably in the gap lane.
+    VolatileGap {
+        /// Sender sequence, echoed in the reply.
+        seq: u64,
+        /// `chatgpt` or `claude`.
+        provider: String,
+        /// Native conversation UUID.
+        conversation_id: String,
+        /// How many observations were lost.
+        lost_count: u64,
+        /// Short reason code (`[a-z_]`, at most 32 bytes).
+        reason: String,
+        /// When the loss was noticed (RFC 3339).
+        #[serde(default)]
+        observed_at: Option<String>,
     },
 }
 
@@ -143,7 +172,7 @@ pub enum Outbound {
     Ack {
         /// Echoed sequence.
         seq: u64,
-        /// `canonical` or `provisional`.
+        /// `canonical`, `provisional` or `gap`.
         lane: String,
     },
     /// Nothing was written. `reason` is a fixed code, never content.
@@ -238,22 +267,113 @@ fn role(r: &str) -> Option<&'static str> {
     }
 }
 
-fn ensure_private_dir(dir: &Path) -> Result<()> {
-    if dir.exists() {
-        let meta = fs::symlink_metadata(dir)?;
-        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
-            bail!("{} must be a private (0700) directory", dir.display());
+/// Private-storage primitives. Lane privacy relies on POSIX permissions, so
+/// the host is Unix-only and fails closed elsewhere.
+#[cfg(unix)]
+mod private_fs {
+    use anyhow::{Result, bail};
+    use std::fs::{self, File, OpenOptions};
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use std::path::Path;
+
+    /// Create `dir` 0700, or require an existing real directory without
+    /// group/world bits (symlinks refused).
+    pub(super) fn ensure_private_dir(dir: &Path) -> Result<()> {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+                    bail!("{} must be a private (0700) directory", dir.display());
+                }
+            }
+            Err(_) => {
+                fs::create_dir_all(dir)?;
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            }
         }
-    } else {
-        fs::create_dir_all(dir)?;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        Ok(())
     }
-    Ok(())
+
+    /// `Some(len)` for an existing private regular file, `None` if absent;
+    /// an error for symlinks, non-files or group/world-accessible files.
+    pub(super) fn private_file_len(path: &Path) -> Result<Option<u64>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 {
+                    bail!("{} must be a private (0600) regular file", path.display());
+                }
+                Ok(Some(meta.len()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Create a new 0600 file; never follows or replaces an existing path.
+    pub(super) fn create_new_private(path: &Path) -> Result<File> {
+        Ok(OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?)
+    }
+
+    /// Open an existing private file for append (checked by the caller).
+    pub(super) fn open_append(path: &Path) -> Result<File> {
+        Ok(OpenOptions::new().append(true).open(path)?)
+    }
+
+    pub(super) fn sync_dir(dir: &Path) -> Result<()> {
+        File::open(dir)?.sync_all()?;
+        Ok(())
+    }
 }
 
-fn sync_dir(dir: &Path) -> Result<()> {
-    File::open(dir)?.sync_all()?;
-    Ok(())
+#[cfg(not(unix))]
+mod private_fs {
+    use anyhow::{Result, bail};
+    use std::fs::File;
+    use std::path::Path;
+
+    const UNSUPPORTED: &str = "capture-host requires a Unix platform (private file permissions)";
+
+    pub(super) fn ensure_private_dir(_: &Path) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+    pub(super) fn private_file_len(_: &Path) -> Result<Option<u64>> {
+        bail!(UNSUPPORTED)
+    }
+    pub(super) fn create_new_private(_: &Path) -> Result<File> {
+        bail!(UNSUPPORTED)
+    }
+    pub(super) fn open_append(_: &Path) -> Result<File> {
+        bail!(UNSUPPORTED)
+    }
+    pub(super) fn sync_dir(_: &Path) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+}
+
+use private_fs::{create_new_private, ensure_private_dir, open_append, private_file_len, sync_dir};
+
+const LANES: [&str; 3] = ["canonical", "provisional", "gaps"];
+
+fn surface_ok(surface: Option<&str>) -> bool {
+    surface.is_none_or(|s| matches!(s, "web" | "desktop" | "mobile"))
+}
+
+fn timestamp_ok(value: Option<&str>) -> bool {
+    value.is_none_or(|t| t.parse::<jiff::Timestamp>().is_ok())
+}
+
+/// Read the enrollment file, refusing symlinks and non-private files.
+fn load_enrollment(root: &Path) -> Result<HashSet<(String, String)>> {
+    let path = enrollment_path(root);
+    if private_file_len(&path)?.is_none() {
+        return Ok(HashSet::new());
+    }
+    let list: Vec<(String, String)> =
+        serde_json::from_slice(&fs::read(&path)?).context("malformed enrollment file")?;
+    Ok(list.into_iter().collect())
 }
 
 /// The enrollment file under a capture root.
@@ -273,22 +393,23 @@ pub fn enroll(root: &Path, provider: &str, conversation_id: &str) -> Result<()> 
     let id = uuid(conversation_id).context("conversation must be a UUID")?;
     ensure_private_dir(root)?;
     let path = enrollment_path(root);
-    let mut list: Vec<(String, String)> = if path.exists() {
-        serde_json::from_slice(&fs::read(&path)?)?
-    } else {
-        Vec::new()
+    let mut list: Vec<(String, String)> = match private_file_len(&path)? {
+        Some(_) => {
+            serde_json::from_slice(&fs::read(&path)?).context("malformed enrollment file")?
+        }
+        None => Vec::new(),
     };
     if !list.iter().any(|(p, c)| p == provider && *c == id) {
         list.push((provider.to_owned(), id));
     }
     let tmp = root.join(".enrolled.json.tmp");
+    match fs::symlink_metadata(&tmp) {
+        Ok(meta) if meta.file_type().is_file() => fs::remove_file(&tmp)?,
+        Ok(_) => bail!("refusing non-regular {}", tmp.display()),
+        Err(_) => {}
+    }
     {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = create_new_private(&tmp)?;
         f.write_all(&serde_json::to_vec_pretty(&list)?)?;
         f.sync_all()?;
     }
@@ -304,17 +425,14 @@ impl CaptureHost {
     /// file is malformed.
     pub fn open(root: &Path, sanitizer: Sanitizer, lane_cap_bytes: u64) -> Result<Self> {
         ensure_private_dir(root)?;
-        for lane in ["canonical", "provisional"] {
-            ensure_private_dir(&root.join(lane))?;
+        for lane in LANES {
+            let dir = root.join(lane);
+            ensure_private_dir(&dir)?;
+            for entry in fs::read_dir(&dir)? {
+                private_file_len(&entry?.path())?;
+            }
         }
-        let path = enrollment_path(root);
-        let enrolled = if path.exists() {
-            let list: Vec<(String, String)> =
-                serde_json::from_slice(&fs::read(&path)?).context("malformed enrollment file")?;
-            list.into_iter().collect()
-        } else {
-            HashSet::new()
-        };
+        let enrolled = load_enrollment(root)?;
         Ok(Self {
             root: root.to_path_buf(),
             sanitizer,
@@ -327,10 +445,10 @@ impl CaptureHost {
     /// Path of a lane file for a provider.
     #[must_use]
     pub fn lane_file(&self, lane: &str, provider: &str) -> PathBuf {
-        let name = if lane == "canonical" {
-            "observed"
-        } else {
-            "provisional"
+        let name = match lane {
+            "canonical" => "observed",
+            "gaps" => "gaps",
+            _ => "provisional",
         };
         self.root
             .join(lane)
@@ -339,24 +457,16 @@ impl CaptureHost {
 
     fn append_durable(&self, lane: &str, provider: &str, line: &[u8]) -> Result<bool> {
         let path = self.lane_file(lane, provider);
-        let existing = match fs::symlink_metadata(&path) {
-            Ok(meta) => {
-                if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
-                    bail!("lane file must be a private regular file");
-                }
-                meta.len()
-            }
-            Err(_) => 0,
-        };
-        if existing + line.len() as u64 + 1 > self.lane_cap_bytes {
+        let existing = private_file_len(&path)?;
+        if existing.unwrap_or(0) + line.len() as u64 + 1 > self.lane_cap_bytes {
             return Ok(false);
         }
-        let created = existing == 0 && !path.exists();
-        let mut f = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(&path)?;
+        let created = existing.is_none();
+        let mut f = if created {
+            create_new_private(&path)?
+        } else {
+            open_append(&path)?
+        };
         f.write_all(line)?;
         f.write_all(b"\n")?;
         f.sync_all()?;
@@ -364,6 +474,19 @@ impl CaptureHost {
             sync_dir(&self.root.join(lane))?;
         }
         Ok(true)
+    }
+
+    /// Enrollment check that picks up concurrent `enroll` runs: on a miss the
+    /// file is re-read (with the same private-file checks); a failed reload
+    /// keeps the previous set, so it can only ever fail closed.
+    fn is_enrolled(&mut self, provider: &str, conversation: &str) -> bool {
+        let key = (provider.to_owned(), conversation.to_owned());
+        if !self.enrolled.contains(&key)
+            && let Ok(fresh) = load_enrollment(&self.root)
+        {
+            self.enrolled = fresh;
+        }
+        self.enrolled.contains(&key)
     }
 
     fn nack(seq: u64, reason: &str) -> Outbound {
@@ -381,7 +504,7 @@ impl CaptureHost {
             Err(_) => return Self::nack(0, "invalid"),
         };
         match message {
-            Inbound::Hello { protocol } => {
+            Inbound::Hello { protocol, .. } => {
                 if protocol == CAPTURE_PROTOCOL {
                     self.greeted = true;
                     Outbound::Ready {
@@ -393,9 +516,24 @@ impl CaptureHost {
             }
             Inbound::Turn { seq, record } if self.greeted => self.canonical(seq, &record),
             Inbound::Provisional { seq, record } if self.greeted => self.provisional(seq, &record),
-            Inbound::Turn { seq, .. } | Inbound::Provisional { seq, .. } => {
-                Self::nack(seq, "no_hello")
-            }
+            Inbound::VolatileGap {
+                seq,
+                provider,
+                conversation_id,
+                lost_count,
+                reason,
+                observed_at,
+            } if self.greeted => self.gap(
+                seq,
+                &provider,
+                &conversation_id,
+                lost_count,
+                &reason,
+                observed_at.as_deref(),
+            ),
+            Inbound::Turn { seq, .. }
+            | Inbound::Provisional { seq, .. }
+            | Inbound::VolatileGap { seq, .. } => Self::nack(seq, "no_hello"),
         }
     }
 
@@ -406,10 +544,13 @@ impl CaptureHost {
         let Some(conversation) = uuid(&r.conversation_id) else {
             return Self::nack(seq, "invalid");
         };
-        if !self
-            .enrolled
-            .contains(&(r.provider.clone(), conversation.clone()))
+        if !surface_ok(r.surface.as_deref())
+            || !timestamp_ok(r.occurred_at.as_deref())
+            || !timestamp_ok(r.observed_at.as_deref())
         {
+            return Self::nack(seq, "invalid");
+        }
+        if !self.is_enrolled(&r.provider, &conversation) {
             return Self::nack(seq, "not_enrolled");
         }
         let Some(message_id) = r.message_id.as_deref().and_then(uuid) else {
@@ -421,7 +562,7 @@ impl CaptureHost {
         if !r.is_final {
             return Self::nack(seq, "not_final");
         }
-        let text = self.sanitizer.scrub(&r.text);
+        let text = canonical_visible_text(&self.sanitizer, &r.text);
         if text.trim().is_empty() {
             return Self::nack(seq, "empty");
         }
@@ -456,10 +597,10 @@ impl CaptureHost {
         ) else {
             return Self::nack(seq, "invalid");
         };
-        if !self
-            .enrolled
-            .contains(&(r.provider.clone(), conversation.clone()))
-        {
+        if !surface_ok(r.surface.as_deref()) || !timestamp_ok(r.observed_at.as_deref()) {
+            return Self::nack(seq, "invalid");
+        }
+        if !self.is_enrolled(&r.provider, &conversation) {
             return Self::nack(seq, "not_enrolled");
         }
         let supersedes = match r.supersedes.as_deref() {
@@ -475,7 +616,7 @@ impl CaptureHost {
         if !matches!(r.finality.as_str(), "final" | "unknown") {
             return Self::nack(seq, "not_final");
         }
-        let text = self.sanitizer.scrub(&r.text);
+        let text = canonical_visible_text(&self.sanitizer, &r.text);
         if text.trim().is_empty() {
             return Self::nack(seq, "empty");
         }
@@ -496,6 +637,44 @@ impl CaptureHost {
             position_hint: r.position_hint,
         };
         self.write(seq, "provisional", &r.provider, serde_json::to_vec(&record))
+    }
+
+    fn gap(
+        &mut self,
+        seq: u64,
+        provider: &str,
+        conversation_id: &str,
+        lost_count: u64,
+        reason: &str,
+        observed_at: Option<&str>,
+    ) -> Outbound {
+        let reason_ok = !reason.is_empty()
+            && reason.len() <= 32
+            && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let Some(conversation) = uuid(conversation_id) else {
+            return Self::nack(seq, "invalid");
+        };
+        if !provider_ok(provider) || !reason_ok || !timestamp_ok(observed_at) {
+            return Self::nack(seq, "invalid");
+        }
+        if !self.is_enrolled(provider, &conversation) {
+            return Self::nack(seq, "not_enrolled");
+        }
+        let line = serde_json::to_vec(&serde_json::json!({
+            "schema": "sessionmunch.capture-gap.v1",
+            "provider": provider,
+            "conversation_id": conversation,
+            "lost_count": lost_count,
+            "reason": reason,
+            "observed_at": observed_at,
+        }));
+        match self.write(seq, "gaps", provider, line) {
+            Outbound::Ack { seq, .. } => Outbound::Ack {
+                seq,
+                lane: "gap".to_owned(),
+            },
+            other => other,
+        }
     }
 
     fn write(
@@ -547,12 +726,15 @@ pub struct ReconcileCounts {
     pub unmatched_provisional: usize,
 }
 
-/// Compare provisional observations with an explicit export, one-to-one.
-/// Keys are role + sha256 of sanitized text; order within a conversation is
-/// kept; a key whose provisional count differs from its export count is
-/// ambiguous for every record with that key. Exact repeats of the same
-/// observation (same `observation_id` and text) count once; distinct
-/// observations are never merged.
+/// Compare provisional observations with an explicit export, one-to-one,
+/// separately for each `session_epoch` (each page load is an independent
+/// re-observation of the same thread, so a reload never causes false
+/// ambiguity). Within an epoch: keys are role + sha256 of sanitized text,
+/// order is kept, each export message is consumed at most once, and a key
+/// whose provisional count differs from its export count is ambiguous for
+/// every record with that key. Exact repeats of the same observation (same
+/// `observation_id` and text) count once; distinct observations are never
+/// merged. Nothing is promoted.
 #[must_use]
 pub fn reconcile(
     provisional: &[ProvisionalRecord],
@@ -563,22 +745,27 @@ pub fn reconcile(
         .filter_map(|r| r.supersedes.as_deref())
         .collect();
     let mut seen = HashSet::new();
-    let mut by_conv: HashMap<&str, Vec<&ProvisionalRecord>> = HashMap::new();
+    // conversation -> epochs in first-seen order -> records in observed order
+    let mut by_conv: HashMap<&str, Vec<(&str, Vec<&ProvisionalRecord>)>> = HashMap::new();
     for r in provisional {
         if superseded.contains(r.observation_id.as_str())
             || !seen.insert((r.observation_id.as_str(), r.text_sha256.as_str()))
         {
             continue;
         }
-        by_conv
-            .entry(r.conversation_id.as_str())
-            .or_default()
-            .push(r);
+        let epochs = by_conv.entry(r.conversation_id.as_str()).or_default();
+        match epochs
+            .iter_mut()
+            .find(|(e, _)| *e == r.session_epoch.as_str())
+        {
+            Some((_, records)) => records.push(r),
+            None => epochs.push((r.session_epoch.as_str(), vec![r])),
+        }
     }
     let mut out = BTreeMap::new();
     for chat in &export.chats {
         let conv = chat.transcript.native_session_id.as_str();
-        let records = by_conv.remove(conv).unwrap_or_default();
+        let epochs = by_conv.remove(conv).unwrap_or_default();
         let events: Vec<(String, String)> = chat
             .transcript
             .events
@@ -591,47 +778,50 @@ pub fn reconcile(
             })
             .collect();
         let mut counts = ReconcileCounts {
-            provisional: records.len(),
             export: events.len(),
             ..Default::default()
         };
         let key = |role: &str, sha: &str| (role.to_owned(), sha.to_owned());
-        let mut p_count: HashMap<(String, String), usize> = HashMap::new();
-        for r in &records {
-            *p_count.entry(key(&r.role, &r.text_sha256)).or_default() += 1;
-        }
         let mut e_count: HashMap<(String, String), usize> = HashMap::new();
         for (role, sha) in &events {
             *e_count.entry(key(role, sha)).or_default() += 1;
         }
-        let mut consumed = vec![false; events.len()];
-        let mut cursor = 0;
-        for r in &records {
-            let k = key(&r.role, &r.text_sha256);
-            match e_count.get(&k) {
-                None => counts.unmatched_provisional += 1,
-                Some(n) if *n != p_count[&k] => counts.ambiguous += 1,
-                Some(_) => {
-                    let hit = (cursor..events.len())
-                        .find(|&i| !consumed[i] && key(&events[i].0, &events[i].1) == k);
-                    if let Some(i) = hit {
-                        consumed[i] = true;
-                        cursor = i + 1;
-                        counts.matched += 1;
-                    } else {
-                        counts.ambiguous += 1;
+        for (_, records) in &epochs {
+            counts.provisional += records.len();
+            let mut p_count: HashMap<(String, String), usize> = HashMap::new();
+            for r in records {
+                *p_count.entry(key(&r.role, &r.text_sha256)).or_default() += 1;
+            }
+            let mut consumed = vec![false; events.len()];
+            let mut cursor = 0;
+            for r in records {
+                let k = key(&r.role, &r.text_sha256);
+                match e_count.get(&k) {
+                    None => counts.unmatched_provisional += 1,
+                    Some(n) if *n != p_count[&k] => counts.ambiguous += 1,
+                    Some(_) => {
+                        let hit = (cursor..events.len())
+                            .find(|&i| !consumed[i] && key(&events[i].0, &events[i].1) == k);
+                        if let Some(i) = hit {
+                            consumed[i] = true;
+                            cursor = i + 1;
+                            counts.matched += 1;
+                        } else {
+                            counts.ambiguous += 1;
+                        }
                     }
                 }
             }
         }
         out.insert(conv.to_owned(), counts);
     }
-    for (conv, records) in by_conv {
+    for (conv, epochs) in by_conv {
+        let n: usize = epochs.iter().map(|(_, records)| records.len()).sum();
         out.insert(
             conv.to_owned(),
             ReconcileCounts {
-                provisional: records.len(),
-                unmatched_provisional: records.len(),
+                provisional: n,
+                unmatched_provisional: n,
                 ..Default::default()
             },
         );
@@ -659,10 +849,11 @@ pub fn read_provisional(path: &Path) -> Result<Vec<ProvisionalRecord>> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt as _;
 
     const CONV: &str = "11111111-1111-4111-8111-111111111111";
     const MSG: &str = "22222222-2222-4222-8222-222222222222";
@@ -736,9 +927,13 @@ mod tests {
         let line: serde_json::Value =
             serde_json::from_str(fs::read_to_string(&path).unwrap().trim_end_matches('\n'))
                 .unwrap();
-        assert_eq!(line["text"], Sanitizer::default().scrub(secret));
+        assert_eq!(
+            line["text"],
+            canonical_visible_text(&Sanitizer::default(), secret)
+        );
         assert!(line["text"].as_str().unwrap().contains("[REDACTED:"));
-        assert!(line["text"].as_str().unwrap().ends_with("done  "));
+        // Canonical text: scrubbed, CRLF -> LF, trailing whitespace removed.
+        assert!(line["text"].as_str().unwrap().ends_with("done"));
         assert_eq!(line["schema"], OBSERVED_TURN_SCHEMA);
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -785,10 +980,10 @@ mod tests {
         let recs = read_provisional(&h.lane_file("provisional", "claude")).unwrap();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].occurred_at, None);
-        assert_eq!(recs[0].text, "answer ");
+        assert_eq!(recs[0].text, "answer");
         assert_eq!(
             recs[0].text_sha256,
-            format!("{:x}", Sha256::digest(b"answer "))
+            format!("{:x}", Sha256::digest(b"answer"))
         );
         assert_eq!(recs[0].observation_id, obs);
     }
@@ -897,6 +1092,8 @@ mod tests {
             "connect to postgres://admin:hunter2@db.internal/prod",
             "trailing spaces stay   ",
         ] {
+            let canon = canonical_visible_text(&s, raw);
+            assert_eq!(canonical_visible_text(&s, &canon), canon);
             let once = s.scrub(raw);
             assert_eq!(
                 s.scrub(&once),

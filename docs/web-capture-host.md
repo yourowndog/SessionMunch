@@ -44,3 +44,15 @@ provisional lane: <data>/capture-host/provisional/provisional-<provider>.ndjson
 Each frame is a 4-byte native-endian length followed by UTF-8 JSON, at most 1 MiB. Inbound messages are `hello`, `turn` and `provisional`, each with a monotonic `seq`. Outbound messages are `ready`, `ack {seq, lane}` and `nack {seq, reason}`.
 
 Records use `deny_unknown_fields`. Error replies never echo content.
+
+## Slice 1 hardening (Track C adversarial regressions, 2026-12-01)
+
+- **Canonical visible text.** One definition for export, observed and capture-host paths: canonical scrub, then CRLF to LF, then trailing whitespace removed. The browser sends raw `innerText` and never normalizes.
+- **Reconciliation per page load.** Reconciliation runs separately for each `session_epoch`, so a browser reload that re-observes the same turns never causes false ambiguity.
+  - Within one epoch, a DOM node recreated by virtualized scrolling mints a new observation ID. Equal turns then exceed the export count and are reported `ambiguous`: fail-closed by design.
+- **Enrollment and lane files.** Open refuses any group/world-accessible or symlinked enrollment file or existing lane file. Enrollment never follows or replaces a planted temp path.
+- **Concurrent enrollment.** A running host re-reads enrollment when it sees an unknown conversation, so an `enroll` run while the host is up takes effect without a restart.
+- **`volatile_gap` messages.** These content-free messages are validated and stored in a separate `gaps/` lane, then acknowledged with `lane: "gap"`.
+- **Validation.** `surface` must be `web`, `desktop` or `mobile`. Timestamps must parse as RFC 3339. Outbound frames are capped at 1 MiB.
+- **Hello.** It accepts optional `extension_version`/`active_origins` and ignores them.
+- **Unix only.** Lane privacy relies on POSIX permissions. Elsewhere the host compiles but refuses to open (fail closed), and its tests are Unix-gated.

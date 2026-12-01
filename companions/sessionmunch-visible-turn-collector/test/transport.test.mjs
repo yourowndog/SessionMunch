@@ -94,7 +94,7 @@ test("delivery: ACK only after the host stored sanitized records in the right la
     const canon = lines(join(iso.lanes, "canonical", "observed-claude.ndjson"));
     assert.equal(provisional.length, 3);
     assert.equal(canon.length, 1);
-    assert.ok(provisional.every((r) => r.text.includes("[REDACTED:") && r.text.endsWith("  ") && r.occurred_at === null));
+    assert.ok(provisional.every((r) => r.text.includes("[REDACTED:") && !/\s$/.test(r.text) && r.occurred_at === null));
     assert.ok(!JSON.stringify(provisional).includes("ghp_FAKE"));
   } finally {
     ports.forEach((p) => p.kill());
