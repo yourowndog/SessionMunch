@@ -1,0 +1,110 @@
+// SessionMunch capture transport (prototype, MUNCH-022).
+//
+// Memory-only, ACK-gated delivery of collector records to the Rust capture
+// host over a native-messaging port. Nothing is persisted on the browser side:
+// a record is forgotten only when the host replies `ack` (after its own durable
+// write), and is resent after any reconnect until then.
+//
+// - nack backpressure|storage, or the in-memory bound -> stop (fail closed):
+//   no new records are accepted; unacked ones stay in memory, never on disk.
+// - nack invalid|not_enrolled|identity_required|not_final|empty|no_hello ->
+//   that record is poison for this host: dropped and counted, never retried.
+// - disconnect -> keep everything unacked; `reconnect()` (or the next record)
+//   opens a new port, re-handshakes and resends in sequence order.
+export const PROTOCOL = "sessionmunch.capture-host.v1";
+const FATAL = new Set(["backpressure", "storage"]);
+
+export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024 * 1024, onStop = () => {} }) {
+  let seq = 0;
+  let port = null;
+  let ready = false;
+  let stopReason = null;
+  let pendingBytes = 0;
+  const pending = new Map(); // seq -> { type, record, bytes }
+  const stats = { acked: 0, rejected: {}, sent: 0, reconnects: 0 };
+
+  function stop(reason) {
+    if (stopReason === null) {
+      stopReason = reason;
+      onStop(reason);
+    }
+  }
+
+  function send(s) {
+    const entry = pending.get(s);
+    if (!entry || !port || !ready) return;
+    port.postMessage({ type: entry.type, seq: s, record: entry.record });
+    stats.sent += 1;
+  }
+
+  function flush() {
+    for (const s of [...pending.keys()].sort((a, b) => a - b)) send(s);
+  }
+
+  function onMessage(message) {
+    if (message.type === "ready" && message.protocol === PROTOCOL) {
+      ready = true;
+      flush();
+    } else if (message.type === "ack") {
+      const entry = pending.get(message.seq);
+      if (entry) {
+        pending.delete(message.seq);
+        pendingBytes -= entry.bytes;
+        stats.acked += 1;
+      }
+    } else if (message.type === "nack") {
+      if (FATAL.has(message.reason)) {
+        stop(message.reason);
+        return;
+      }
+      const entry = pending.get(message.seq);
+      if (entry) {
+        pending.delete(message.seq);
+        pendingBytes -= entry.bytes;
+      }
+      stats.rejected[message.reason] = (stats.rejected[message.reason] || 0) + 1;
+    }
+  }
+
+  function ensurePort() {
+    if (port || stopReason !== null) return;
+    ready = false;
+    const opened = connect();
+    port = opened;
+    opened.onMessage.addListener(onMessage);
+    opened.onDisconnect.addListener(() => {
+      if (port === opened) {
+        port = null;
+        ready = false;
+      }
+    });
+    opened.postMessage({ type: "hello", protocol: PROTOCOL });
+  }
+
+  return {
+    enqueue(type, record) {
+      if (type !== "turn" && type !== "provisional") throw new Error("unknown record type");
+      if (stopReason !== null) return false;
+      const bytes = JSON.stringify(record).length;
+      if (pending.size >= maxPending || pendingBytes + bytes > maxBytes) {
+        stop("memory_bound");
+        return false;
+      }
+      seq += 1;
+      pending.set(seq, { type, record, bytes });
+      pendingBytes += bytes;
+      ensurePort();
+      send(seq);
+      return true;
+    },
+    reconnect() {
+      if (!port && stopReason === null && pending.size > 0) {
+        stats.reconnects += 1;
+        ensurePort();
+      }
+    },
+    stats() {
+      return { ...stats, pending: pending.size, open: port !== null, connected: port !== null && ready, stopped: stopReason };
+    },
+  };
+}

@@ -52,6 +52,57 @@ node --test test/
 `import chats --format observed --dry-run` under an isolated `HOME` and data
 directory.
 
+## Extension prototype and native host (2026-12-01)
+
+The collector also ships as an unpacked MV3 extension prototype for the local capture host. It is tested on synthetic pages only and is not installed or enrolled anywhere.
+
+| File | Role |
+|---|---|
+| `extension/manifest.json` | MV3. Permission `nativeMessaging` only: no storage, cookies, scripting or host permissions. Content scripts match `claude.ai/chat/*` and `chatgpt.com/c/*`. |
+| `extension/content.js` | Runs the collector with the provisional lane on and hands records to the worker. Keeps text in memory only. |
+| `extension/background.js` | Bridges records to `com.sessionmunch.capture_host` through `transport.js`. |
+| `transport.js` | Memory-only, ACK-gated queue (details below). |
+| `profiles.js` | Provider profiles shared by the extension and the tests (details below). |
+| `native-host/` | Host manifest template plus a wrapper that runs `sessionmunch capture-host serve`. See `docs/web-capture-host.md`. |
+
+**Transport behaviour** (`transport.js`):
+- A record is forgotten only after the host's `ack`, which the host sends after its own fsync.
+- After a disconnect, everything unacknowledged is resent.
+- `backpressure`/`storage` NACKs, or the in-memory bound, stop capture (fail closed).
+- A poison NACK drops and counts that one record.
+
+**Profiles** (`profiles.js`): they model the structure observed read-only on 2026-11-30 through the supported BTO route, and do not ship with the extension packaged.
+- Claude: per-role selectors and `data-is-streaming` finality.
+- ChatGPT: `h4` heading turns, with assistant finality `unknown`.
+- Selectors marked `UNVERIFIED` were not observed live.
+
+**Identity and lanes.** The browser never scrubs, hashes or derives identity; the Rust host and importer are the sole authority.
+- Turns with a native message UUID go to the canonical lane.
+- Everything else goes to the separate provisional lane, and only when `provisional: true`. There, observation IDs are random per element, an edit `supersedes` the earlier observation, and equal text on different elements is never merged.
+- Provisional records are never imported, searched, summarized or used as cursors.
+- Reconciliation against an export (`capture-host reconcile`) is report-only and refuses ambiguity.
+
+**Collector behaviour.**
+- Scans are debounced (`settleMs`, default 250).
+- Leaving the chat route, a conversation switch (new `session_epoch`) or an `authWallSelector` match stops or resets capture.
+
+**Test layers.**
+
+| Suite | What it exercises | Needs |
+|---|---|---|
+| `test/live-shape.test.mjs` | Collector on live-shaped synthetic fixtures | `CHROME_HEADLESS_SHELL` |
+| `test/transport.test.mjs` | Transport against the real host over native-messaging framing: delivery, restart/resend, outage, backpressure, poison, memory bound, plus a static no-persistence check | `SESSIONMUNCH_BIN` |
+| `test/extension.e2e.test.mjs` | Real Chromium (new headless) loads the unpacked extension in a throwaway profile, with a profile-local host manifest, a loopback fixture server and all other traffic blocked. It asserts the host stored provisional records and that a page-only canary never reaches the browser profile on disk. | `CHROMIUM_BIN`, `SESSIONMUNCH_BIN` |
+
+Without those variables, the tests that need them are skipped.
+
+**Not yet proven:**
+- live enrollment;
+- real provider DOM nesting for the `UNVERIFIED` selectors;
+- per-message native IDs on either provider (pending the BTO `browser_attribute_names` probe);
+- live edit, regenerate and logout;
+- export parity on real data (D15).
+
 ## Requirements a real surface must meet
 
 These are checks, not assumptions. Each surface (ChatGPT web, Claude web, and

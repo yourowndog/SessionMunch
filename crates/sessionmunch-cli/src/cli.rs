@@ -232,6 +232,10 @@ pub enum Command {
     /// Import native harness history into the session event ledger.
     #[command(subcommand)]
     Import(ImportCommand),
+    /// Native-messaging host for user-enrolled web chat observation
+    /// (MUNCH-022 prototype): sanitizes and durably stores visible turns.
+    #[command(subcommand)]
+    CaptureHost(CaptureHostCommand),
     /// Search preserved session events (commands, prompts, tool output)
     /// across every project, machine, and harness.
     #[command(name = "search-events")]
@@ -286,8 +290,60 @@ pub enum ChatInputFormat {
     Observed,
 }
 
+/// `capture-host` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum CaptureHostCommand {
+    /// Speak Chrome native messaging on stdin/stdout (launched by the browser).
+    Serve(CaptureHostServeArgs),
+    /// Allow one (provider, conversation UUID) to be captured.
+    Enroll(CaptureHostEnrollArgs),
+    /// Report-only one-to-one comparison of provisional observations with an
+    /// explicit export. Never promotes anything.
+    Reconcile(CaptureHostReconcileArgs),
+}
+
+/// Arguments for `capture-host serve`.
+#[derive(Debug, Args)]
+pub struct CaptureHostServeArgs {
+    /// Byte cap per lane file, in MiB; beyond it writes are refused (backpressure).
+    #[arg(long, default_value_t = 64)]
+    pub lane_cap_mib: u64,
+    /// Extension origin passed by the browser (accepted, not trusted).
+    #[arg(hide = true)]
+    pub origin: Option<String>,
+    /// Window handle passed by the browser on some platforms (ignored).
+    #[arg(long, hide = true)]
+    pub parent_window: Option<String>,
+}
+
+/// Arguments for `capture-host enroll`.
+#[derive(Debug, Args)]
+pub struct CaptureHostEnrollArgs {
+    #[arg(long, value_enum)]
+    pub provider: ChatExportProvider,
+    /// Native conversation UUID from the page URL.
+    #[arg(long)]
+    pub conversation: String,
+}
+
+/// Arguments for `capture-host reconcile`.
+#[derive(Debug, Args)]
+pub struct CaptureHostReconcileArgs {
+    #[arg(long, value_enum)]
+    pub provider: ChatExportProvider,
+    /// Stable non-secret account label used for the export.
+    #[arg(long)]
+    pub account: String,
+    /// Provisional lane NDJSON file.
+    #[arg(long)]
+    pub provisional: PathBuf,
+    /// Extracted export conversation JSON.
+    #[arg(long)]
+    pub export: PathBuf,
+}
+
 /// Hosted conversation JSON export provider.
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum ChatExportProvider {
     #[value(name = "chatgpt")]
     ChatGpt,

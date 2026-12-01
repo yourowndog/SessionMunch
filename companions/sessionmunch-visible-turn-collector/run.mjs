@@ -97,13 +97,14 @@ class Cdp {
 }
 
 /** Launch an isolated headless browser; returns { cdp, close, profileDir }. */
-export async function launch(executable) {
+export async function launch(executable, { args = ISOLATION_FLAGS, prepareProfile = () => {} } = {}) {
   const profileDir = mkdtempSync(join(tmpdir(), "sm-visible-turn-collector-"));
+  prepareProfile(profileDir);
   // No display server: headless only, and nothing inherited from a desktop.
   const env = { ...process.env };
   delete env.DISPLAY;
   delete env.WAYLAND_DISPLAY;
-  const child = spawn(executable, [...ISOLATION_FLAGS, `--user-data-dir=${profileDir}`], {
+  const child = spawn(executable, [...args, `--user-data-dir=${profileDir}`], {
     stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
     env,
   });
@@ -119,6 +120,10 @@ export async function launch(executable) {
       } finally {
         if (child.exitCode === null) child.kill("SIGKILL");
         await exited;
+        rmSync(profileDir, { recursive: true, force: true });
+        // Helper processes can recreate cache dirs just after the main
+        // process exits; remove again once they have settled.
+        await new Promise((r) => setTimeout(r, 500));
         rmSync(profileDir, { recursive: true, force: true });
       }
     },
@@ -150,18 +155,32 @@ export async function openPage(browser, url) {
   };
 }
 
-/** Inject the collector into a page and start observing. */
-export async function installCollector(page, profile, provider) {
+/** Inject the collector into a page and start observing. Options are passed
+ * to createCollector (settleMs defaults to 0 so tests stay deterministic). */
+export async function installCollector(page, profile, provider, options = {}) {
   await page.evaluate(COLLECTOR_SOURCE);
+  const opts = { provider, surface: "web", settleMs: 0, ...options };
   await page.evaluate(
-    `globalThis.__smCollector = globalThis.__sessionmunchVisibleTurnCollector.createCollector(${JSON.stringify(profile)}, ${JSON.stringify({ provider, surface: "web" })}); globalThis.__smCollector.start(); true`,
+    `globalThis.__smCollector = globalThis.__sessionmunchVisibleTurnCollector.createCollector(${JSON.stringify(profile)}, ${JSON.stringify(opts)}); globalThis.__smCollector.start(); true`,
   );
 }
 
-/** Let MutationObserver callbacks settle, then take pending records. */
-export async function drain(page) {
-  await page.evaluate("new Promise((resolve) => setTimeout(resolve, 0))");
+/** Let debounced MutationObserver scans settle, then take pending records. */
+export async function drain(page, waitMs = 0) {
+  await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${Number(waitMs)}))`);
   return page.evaluate("globalThis.__smCollector.drain()");
+}
+
+/** Take pending provisional observations (after `drain` let scans settle). */
+export async function drainProvisional(page) {
+  return page.evaluate("globalThis.__smCollector.drainProvisional()");
+}
+
+/** The shared provider profiles from profiles.js. */
+export function loadSharedProfiles() {
+  const sandbox = {};
+  new Function("globalThis", readFileSync(join(HERE, "profiles.js"), "utf8"))(sandbox);
+  return sandbox.__sessionmunchProfiles;
 }
 
 export function toNdjson(records) {
