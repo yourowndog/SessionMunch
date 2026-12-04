@@ -26,15 +26,19 @@
 use std::path::PathBuf;
 use std::str::FromStr as _;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
+#[cfg(test)]
+use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use sessionmunch_core::{ActorContext, OwnerFilter};
 use sessionmunch_core::{
-    ActorContext, AgentKind, AuthLevel, Capability, NewSession, NewSessionEvent, OwnerFilter,
-    Sanitizer, SessionId, SessionProvenance,
+    AgentKind, AuthLevel, Capability, NewSession, NewSessionEvent, Sanitizer, SessionId,
+    SessionProvenance,
 };
 use sessionmunch_store::{ReaderPool, WriterHandle, create_explicit_scope};
 use tracing::debug;
@@ -70,10 +74,8 @@ pub struct SessionEventState {
 pub fn session_events_router(state: SessionEventState) -> Router {
     Router::new()
         .route("/session-events", post(ingest_batch))
-        .route(
-            "/session-events/{session_id}/visible-turns",
-            get(visible_turns),
-        )
+        // Replay is intentionally not mounted until explicit authenticated
+        // owner/scope authorization is accepted. Collection uses POST only.
         .with_state(state)
 }
 
@@ -264,8 +266,9 @@ async fn ingest_batch(
 }
 
 /// Query for `GET /session-events/{session_id}/visible-turns`.
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize)]
-pub struct VisibleTurnsQuery {
+struct VisibleTurnsQuery {
     /// Workspace the caller is enrolled for; must own the session.
     pub workspace: String,
     /// Project the caller is enrolled for; must own the session.
@@ -289,6 +292,7 @@ pub struct VisibleTurnsQuery {
 /// found. A cursor whose anchor no longer matches returns `status: reset` and
 /// no turns, so consumers stop instead of skipping. Never returns tool
 /// payloads, hook mirrors or raw metadata.
+#[cfg(test)]
 async fn visible_turns(
     State(state): State<SessionEventState>,
     Path(session_id): Path<String>,

@@ -98,6 +98,8 @@ evidence of continuous coverage.
 
 ## Replaying finalized visible turns (consumers such as Wire)
 
+**Deferred in the capture-only rollout:** the following HTTP replay route is not mounted. Collection and import are independent. Enable replay only after authenticated owner/scope authorization is accepted.
+
 `GET /session-events/{session_id}/visible-turns?workspace=W&project=P[&after_seq=N&after_event_id=ID][&limit=K]`
 
 Uses the same bearer authentication as other ingress and requires normal read.
