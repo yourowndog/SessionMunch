@@ -118,6 +118,9 @@ fn upstream_config(
 fn install_crypto_provider() -> Result<()> {
     // `Err` means another component installed a provider first, which is fine — the
     // postcondition we need is only that *some* provider is present.
+    // Fresh rustls 0.23.x deprecates `ring::default_provider()` in favor of post-quantum
+    // providers (`aws-lc-rs`), which this workspace intentionally excludes.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         anyhow::bail!(

@@ -187,6 +187,7 @@ pub async fn run() -> Result<()> {
         Command::Import(crate::cli::ImportCommand::Chats(args)) => {
             commands::import_sessions::run_chats(&config, args).await
         }
+        Command::CaptureHost(command) => commands::capture_host::run(&config, command),
         Command::SearchEvents(args) => commands::search_events::run(&config, args).await,
         Command::Artifact(crate::cli::ArtifactCommand::Get(args)) => {
             commands::artifact::get(&config, args).await

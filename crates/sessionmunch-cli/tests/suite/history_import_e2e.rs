@@ -867,3 +867,443 @@ fn bounded_since_retries_its_own_aged_batches_but_refuses_wider_ones() {
     );
     assert_eq!(search_count(&wide, &home, &url, "widequeued"), 0);
 }
+
+/// MUNCH-022: live finalized visible turns from a user-enrolled collector use
+/// the export identity. Restart replay, a second node and a later account
+/// export deduplicate; an edit is one new revision; partial, identity-less and
+/// pre-cutoff turns are excluded with counts. Synthetic fixture only.
+#[test]
+fn observed_visible_turns_converge_with_export_and_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub_data = tmp.path().join("hub");
+    let node_data = tmp.path().join("node");
+    let restart_data = tmp.path().join("restart-node");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (hub, url) = start_hub(&hub_data, &home);
+    let cid = "61616161-6161-4161-8161-616161616161";
+    let user = "62626262-6262-4262-8262-626262626262";
+    let assistant = "63636363-6363-4363-8363-636363636363";
+    let twin = "64646464-6464-4464-8464-646464646464";
+    let now = jiff::Timestamp::now();
+    let at = |secs: i64| (now - jiff::SignedDuration::from_secs(secs)).to_string();
+    let (t0, t1, t2, t3, t4) = (at(3600), at(3590), at(3580), at(3570), at(3560));
+    let ancient = at(60 * 86_400);
+    let turn = |msg: Option<&str>, role: &str, text: &str, fin: bool, at: Option<&str>| {
+        let mut v = serde_json::json!({"schema":"sessionmunch.observed-visible-turn.v1",
+            "provider":"claude","surface":"desktop","conversation_id":cid,"role":role,
+            "final":fin,"text":text,"observed_at":now.to_string()});
+        if let Some(m) = msg {
+            v["message_id"] = serde_json::json!(m);
+        }
+        if let Some(t) = at {
+            v["occurred_at"] = serde_json::json!(t);
+        }
+        format!("{v}\n")
+    };
+    let live = tmp.path().join("observed.ndjson");
+    std::fs::write(
+        &live,
+        [
+            turn(
+                Some(user),
+                "human",
+                "observedlivecanary question",
+                true,
+                Some(&t0),
+            ),
+            turn(
+                Some(assistant),
+                "assistant",
+                "observedlivecanary partial",
+                false,
+                Some(&t1),
+            ),
+            turn(
+                Some(assistant),
+                "assistant",
+                "observedlivecanary answer",
+                true,
+                Some(&t2),
+            ),
+            turn(
+                Some(twin),
+                "assistant",
+                "observedlivecanary answer",
+                true,
+                Some(&t3),
+            ),
+            turn(
+                None,
+                "assistant",
+                "observedlivecanary unidentified",
+                true,
+                Some(&t4),
+            ),
+            turn(
+                Some("65656565-6565-4565-8565-656565656565"),
+                "human",
+                "observedlivecanary ancient",
+                true,
+                Some(&ancient),
+            ),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let import = |data: &Path, format: &str, file: &Path| {
+        run_json(
+            child(data, &home, &url)
+                .args([
+                    "import",
+                    "chats",
+                    "--provider",
+                    "claude",
+                    "--account",
+                    "fixture",
+                    "--workspace",
+                    "private-history",
+                    "--project",
+                    "hosted",
+                    "--json",
+                    "--format",
+                    format,
+                    "--since",
+                    "35d",
+                ])
+                .arg(file),
+        )
+    };
+    let first = import(&node_data, "observed", &live);
+    assert_eq!(first["events_delivered"], 3, "{first}");
+    let notes = first["harnesses"][0]["losses"].to_string();
+    for expected in ["1 non-final", "1 turns without a native message UUID"] {
+        assert!(notes.contains(expected), "{expected}: {first}");
+    }
+    let excluded = &first["harnesses"][0]["cutoff_excluded"];
+    assert_eq!(excluded["before_cutoff"], 1, "{first}");
+    assert!(first["cutoff"].is_string(), "{first}");
+    assert!(!notes.contains("observedlivecanary"), "{first}");
+    // Restart on the same node: nothing new reaches the hub (the cutoff holds
+    // this session's cursor, so known events may be re-queued and deduplicated).
+    let same = import(&node_data, "observed", &live);
+    assert_eq!(same["events_delivered"], 0, "{same}");
+    // Fresh local state (crash/state loss): hub deduplicates by native identity.
+    let replay = import(&restart_data, "observed", &live);
+    assert_eq!(replay["events_delivered"], 0, "{replay}");
+    assert_eq!(replay["events_already_known"], 3, "{replay}");
+    // A later account export of the same conversation converges.
+    let export = tmp.path().join("claude-export.json");
+    std::fs::write(
+        &export,
+        serde_json::to_vec(&serde_json::json!([{
+        "uuid":cid,"name":"synthetic","chat_messages":[
+            {"uuid":user,"sender":"human","text":"observedlivecanary question","created_at":t0},
+            {"uuid":assistant,"sender":"assistant","created_at":t2,
+             "content":[{"type":"text","text":"observedlivecanary answer"}]},
+            {"uuid":twin,"sender":"assistant","created_at":t3,
+             "content":[{"type":"text","text":"observedlivecanary answer"}]}
+        ]}]))
+        .unwrap(),
+    )
+    .unwrap();
+    // Same node: nothing new reaches the hub.
+    let converged = import(&node_data, "export", &export);
+    assert_eq!(converged["events_delivered"], 0, "{converged}");
+    // Another node: the hub recognizes every exported event as already known.
+    let other = tmp.path().join("export-node");
+    let converged = import(&other, "export", &export);
+    assert_eq!(converged["events_delivered"], 0, "{converged}");
+    assert_eq!(converged["events_already_known"], 3, "{converged}");
+    // An edit of the same native message is exactly one new revision.
+    let edit = tmp.path().join("edit.ndjson");
+    std::fs::write(
+        &edit,
+        turn(
+            Some(assistant),
+            "assistant",
+            "observedlivecanary answer revised",
+            true,
+            Some(&t2),
+        ),
+    )
+    .unwrap();
+    let edited = import(&node_data, "observed", &edit);
+    assert_eq!(edited["events_delivered"], 1, "{edited}");
+    let hits = run_json(child(&node_data, &home, &url).args([
+        "search-events",
+        "observedlivecanary",
+        "--harness",
+        "claude-chat",
+        "--json",
+    ]));
+    let hits = hits.as_array().unwrap();
+    assert_eq!(hits.len(), 4, "{hits:?}");
+    assert!(
+        hits.iter()
+            .all(|h| h["session_id"] == hits[0]["session_id"])
+    );
+    let text = serde_json::to_string(hits).unwrap();
+    assert!(
+        !text.contains("partial") && !text.contains("unidentified") && !text.contains("ancient")
+    );
+    drop(hub);
+}
+
+#[cfg(unix)]
+fn native_frames(messages: &[serde_json::Value]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for message in messages {
+        let body = serde_json::to_vec(message).unwrap();
+        out.extend((body.len() as u32).to_ne_bytes());
+        out.extend(body);
+    }
+    out
+}
+
+/// Run one `capture-host serve` process (a browser connection) and return the
+/// decoded reply frames. Unix-only like the host. Stdout must contain nothing but frames.
+#[cfg(unix)]
+fn capture_host_session(
+    data: &Path,
+    home: &Path,
+    messages: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    use std::io::Write as _;
+    let mut child = child(data, home, "http://127.0.0.1:1")
+        .args(["capture-host", "serve", "chrome-extension://synthetic/"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&native_frames(messages))
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut bytes = output.stdout.as_slice();
+    let mut replies = Vec::new();
+    while !bytes.is_empty() {
+        let len = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as usize;
+        replies.push(serde_json::from_slice(&bytes[4..4 + len]).expect("stdout holds only frames"));
+        bytes = &bytes[4 + len..];
+    }
+    replies
+}
+
+/// MUNCH-022 capture host (synthetic only): the Rust host is the sole
+/// sanitizer and identity source. Canonical turns (native message UUID) are
+/// durable before ACK, survive a host restart with resend, and import with
+/// the SAME event ids as a later account export even with a secret and
+/// trailing whitespace. Provisional observations stay in their own lane: the
+/// importer refuses them, they never reach the hub, and reconciliation is a
+/// report only.
+#[cfg(unix)]
+#[test]
+fn capture_host_canonical_converges_with_export_and_provisional_stays_quarantined() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let hub_data = tmp.path().join("hub");
+    let node_data = tmp.path().join("node");
+    let export_node = tmp.path().join("export-node");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (hub, url) = start_hub(&hub_data, &home);
+    let cid = "71717171-7171-4171-8171-717171717171";
+    let user = "72727272-7272-4272-8272-727272727272";
+    let assistant = "73737373-7373-4373-8373-737373737373";
+    let epoch = "74747474-7474-4474-8474-747474747474";
+    let secret = "capturehostcanary token ghp_FAKEFAKEFAKEFAKE0123456789 ok  ";
+    let question = "capturehostcanary question  ";
+    let enroll = child(&node_data, &home, &url)
+        .args([
+            "capture-host",
+            "enroll",
+            "--provider",
+            "claude",
+            "--conversation",
+            cid,
+            "--provisional",
+        ])
+        .output()
+        .unwrap();
+    assert!(enroll.status.success(), "{enroll:?}");
+    let hello = serde_json::json!({"type":"hello","protocol":"sessionmunch.capture-host.v1"});
+    let turn = |seq: u64, msg: Option<&str>, role: &str, text: &str, conv: &str| {
+        let mut record = serde_json::json!({"provider":"claude","surface":"web","conversation_id":conv,
+            "role":role,"final":true,"text":text,"occurred_at":"2026-11-30T12:00:00Z"});
+        if let Some(m) = msg {
+            record["message_id"] = serde_json::json!(m);
+        }
+        serde_json::json!({"type":"turn","seq":seq,"record":record})
+    };
+    let provisional = |seq: u64, obs: &str, role: &str, text: &str| {
+        serde_json::json!({"type":"provisional","seq":seq,"record":{"provider":"claude","surface":"web",
+            "conversation_id":cid,"observation_id":obs,"session_epoch":epoch,"role":role,
+            "finality":"final","text":text,"position_hint":1}})
+    };
+    let first = capture_host_session(
+        &node_data,
+        &home,
+        &[
+            hello.clone(),
+            turn(1, Some(user), "user", question, cid),
+            turn(2, Some(assistant), "assistant", secret, cid),
+            provisional(3, "75757575-7575-4575-8575-757575757575", "user", question),
+            provisional(
+                4,
+                "76767676-7676-4676-8676-767676767676",
+                "assistant",
+                "provisionalcanary unmatched",
+            ),
+            turn(
+                5,
+                Some(user),
+                "user",
+                "x",
+                "77777777-7777-4777-8777-777777777777",
+            ),
+            turn(6, None, "user", "no identity", cid),
+        ],
+    );
+    let codes: Vec<String> = first
+        .iter()
+        .map(|r| {
+            format!(
+                "{}:{}",
+                r["type"].as_str().unwrap(),
+                r.get("lane")
+                    .or(r.get("reason"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+            )
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "ready:",
+            "ack:canonical",
+            "ack:canonical",
+            "ack:provisional",
+            "ack:provisional",
+            "nack:not_enrolled",
+            "nack:identity_required"
+        ],
+        "{first:?}"
+    );
+    assert!(
+        !serde_json::to_string(&first)
+            .unwrap()
+            .contains("capturehostcanary")
+    );
+
+    // Restart: a new browser connection resends what it never saw acked.
+    let second = capture_host_session(
+        &node_data,
+        &home,
+        &[hello, turn(2, Some(assistant), "assistant", secret, cid)],
+    );
+    assert_eq!(second[1]["type"], "ack", "{second:?}");
+
+    let lanes = node_data.join("capture-host");
+    let canonical = lanes.join("canonical/observed-claude.ndjson");
+    let quarantine = lanes.join("provisional/provisional-claude.ndjson");
+    for path in [&canonical, &quarantine] {
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let stored = std::fs::read_to_string(&canonical).unwrap();
+    assert!(
+        stored.contains("[REDACTED:") && !stored.contains("ghp_FAKE"),
+        "host must sanitize"
+    );
+
+    let import = |data: &Path, args: &[&str], file: &Path| {
+        let mut cmd = child(data, &home, &url);
+        cmd.args([
+            "import",
+            "chats",
+            "--provider",
+            "claude",
+            "--account",
+            "fixture",
+            "--workspace",
+            "private-history",
+            "--project",
+            "hosted",
+            "--json",
+        ])
+        .args(args)
+        .arg(file);
+        cmd.output().unwrap()
+    };
+    let observed = import(&node_data, &["--format", "observed"], &canonical);
+    assert!(observed.status.success(), "{observed:?}");
+    let observed: serde_json::Value = serde_json::from_slice(&observed.stdout).unwrap();
+    assert_eq!(observed["events_delivered"], 2, "{observed}");
+
+    // A later account export of the same turns converges on identical ids.
+    let export = tmp.path().join("export.json");
+    std::fs::write(&export, serde_json::to_vec(&serde_json::json!([{"uuid":cid,"name":"synthetic","chat_messages":[
+        {"uuid":user,"sender":"human","text":question,"created_at":"2026-11-30T12:00:00Z"},
+        {"uuid":assistant,"sender":"assistant","created_at":"2026-11-30T12:00:00Z","content":[{"type":"text","text":secret}]}
+    ]}])).unwrap()).unwrap();
+    let exported = import(&export_node, &[], &export);
+    assert!(exported.status.success(), "{exported:?}");
+    let exported: serde_json::Value = serde_json::from_slice(&exported.stdout).unwrap();
+    assert_eq!(exported["events_delivered"], 0, "{exported}");
+    assert_eq!(exported["events_already_known"], 2, "{exported}");
+
+    // The provisional lane is refused by the canonical importer.
+    let refused = import(&node_data, &["--format", "observed"], &quarantine);
+    assert!(
+        !refused.status.success(),
+        "provisional records must never import"
+    );
+    let refused: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["harnesses"][0]["events_queued"], 0, "{refused}");
+    let leaked = run_json(child(&node_data, &home, &url).args([
+        "search-events",
+        "provisionalcanary",
+        "--json",
+    ]));
+    assert_eq!(leaked.as_array().unwrap().len(), 0, "{leaked}");
+
+    // Reconciliation is a report: one exact match, one unmatched, nothing promoted.
+    let report = run_json(
+        child(&node_data, &home, &url)
+            .args([
+                "capture-host",
+                "reconcile",
+                "--provider",
+                "claude",
+                "--account",
+                "fixture",
+                "--provisional",
+            ])
+            .arg(&quarantine)
+            .arg("--export")
+            .arg(&export),
+    );
+    assert_eq!(report[cid]["matched"], 1, "{report}");
+    assert_eq!(report[cid]["unmatched_provisional"], 1, "{report}");
+    assert_eq!(report[cid]["ambiguous"], 0, "{report}");
+    let after = run_json(child(&node_data, &home, &url).args([
+        "search-events",
+        "capturehostcanary",
+        "--json",
+    ]));
+    assert_eq!(
+        after.as_array().unwrap().len(),
+        2,
+        "only the two canonical turns: {after}"
+    );
+    drop(hub);
+}

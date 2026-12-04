@@ -1,0 +1,4 @@
+#!/bin/sh
+# Native-messaging wrapper: the browser starts this with the extension origin.
+# Nothing but protocol frames may go to stdout.
+exec "${SESSIONMUNCH_BIN:-sessionmunch}" capture-host serve "$@"

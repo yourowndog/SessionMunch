@@ -1,0 +1,147 @@
+# Visible-turn collector (prototype)
+
+**Status:** prototype, tested only against a synthetic fixture (MUNCH-022).
+It ships with **no** ChatGPT or Claude profile and has **not** been pointed at
+any real or authenticated page.
+
+The collector reads finalized visible chat turns from a page the owner has
+enrolled and emits `sessionmunch.observed-visible-turn.v1` NDJSON. That output
+goes into `sessionmunch import chats --format observed`, which uses the same
+session and event identity as account exports, so live capture, restarts and
+later exports deduplicate.
+
+## Pieces
+
+| File | Role |
+|---|---|
+| `collector.js` | In-page collector. A surface profile selects message elements. It reads rendered visible text (`innerText`), which skips hidden DOM. Records stay in memory until the runner drains them. The collector sends nothing itself. |
+| `profiles/fixture.json` | Profile for the synthetic fixture only. |
+| `run.mjs` | Local runner. Drives headless Chromium over `--remote-debugging-pipe` (no TCP listener). Each run gets a fresh temporary profile that is deleted afterwards; HTTP(S) and WebSocket traffic (loopback and IP literals included) goes to a refusing proxy, every hostname resolves to NOTFOUND, WebRTC may not send non-proxied UDP, and no display variables are passed through. Tests assert HTTP, WebSocket and STUN/UDP egress against local listeners; nothing beyond those paths is claimed. Uses Node built-ins only. |
+| `test/` | Synthetic fixture page and `node --test` suite. |
+
+## Fail-closed rules (same as the importer)
+
+A message is emitted only when all of these hold:
+
+- The page URL contains a native conversation UUID.
+- The element carries a native message UUID.
+- The role is `user` or `assistant`.
+- The message is not streaming.
+- The visible text changed since the last emission for that message ID.
+
+Everything else is counted, never guessed. The collector never derives an
+identity from position, title, URL shape, time or text.
+
+| Page event | What the collector emits | What the importer does with it |
+|---|---|---|
+| Edit (same ID, new text) | A new record | A new revision |
+| Regeneration (new native ID) | A new message | A new message |
+| Same text under two different IDs | Two messages | Two messages |
+| Partial or streaming turn | Nothing | Nothing (never reaches it) |
+| Tool block or hidden reasoning | Nothing | Nothing (never reaches it) |
+
+## Running the tests
+
+```bash
+CHROME_HEADLESS_SHELL=/path/to/chrome-headless-shell \
+SESSIONMUNCH_BIN=/path/to/sessionmunch \
+node --test test/
+```
+
+`SESSIONMUNCH_BIN` is optional; without it the importer round trip is skipped (7 tests: 6 pass, 1 skip). When set, the emitted NDJSON is checked with
+`import chats --format observed --dry-run` under an isolated `HOME` and data
+directory.
+
+## Extension prototype and native host (2026-12-01)
+
+The collector also ships as an unpacked MV3 extension prototype for the local capture host. It is tested on synthetic pages only and is not installed or enrolled anywhere.
+
+| File | Role |
+|---|---|
+| `extension/manifest.json` | MV3. Permission `nativeMessaging` only: no storage, cookies, scripting or host permissions. Content scripts match `claude.ai/chat/*` and `chatgpt.com/c/*`. |
+| `extension/content.js` | Runs the collector with the provisional lane on and hands records to the worker. Keeps text in memory only. |
+| `extension/background.js` | Bridges records to `com.sessionmunch.capture_host` through `transport.js`. |
+| `transport.js` | Memory-only, ACK-gated queue (details below). |
+| `profiles.js` | Provider profiles shared by the extension and the tests (details below). |
+| `native-host/` | Host manifest template plus a wrapper that runs `sessionmunch capture-host serve`. See `docs/web-capture-host.md`. |
+
+**Transport behaviour** (`transport.js`):
+- A record is forgotten only after the host's `ack`, which the host sends after its own fsync.
+- After a disconnect, everything unacknowledged is resent.
+- `backpressure`/`storage` NACKs, or the in-memory bound, stop capture (fail closed).
+- A poison NACK drops and counts that one record.
+
+**Profiles** (`profiles.js`): they model the structure observed read-only on 2026-11-30 through the supported BTO route, and do not ship with the extension packaged.
+- Claude: per-role selectors and `data-is-streaming` finality.
+- ChatGPT: `h4` heading turns, with assistant finality `unknown`.
+- Selectors marked `UNVERIFIED` were not observed live.
+
+**Identity and lanes.** The browser never scrubs, hashes or derives identity; the Rust host and importer are the sole authority.
+- Turns with a native message UUID go to the canonical lane.
+- Everything else goes to the separate provisional lane, and only when `provisional: true`. There, observation IDs are random per element, an edit `supersedes` the earlier observation, and equal text on different elements is never merged.
+- Provisional records are never imported, searched, summarized or used as cursors.
+- Reconciliation against an export (`capture-host reconcile`) is report-only and refuses ambiguity.
+
+**Collector behaviour.**
+- Scans are debounced (`settleMs`, default 250).
+- Leaving the chat route, a conversation switch (new `session_epoch`) or an `authWallSelector` match stops or resets capture.
+
+**Test layers.**
+
+| Suite | What it exercises | Needs |
+|---|---|---|
+| `test/live-shape.test.mjs` | Collector on live-shaped synthetic fixtures | `CHROME_HEADLESS_SHELL` |
+| `test/transport.test.mjs` | Transport against the real host over native-messaging framing: delivery, restart/resend, outage, backpressure, poison, memory bound, plus a static no-persistence check | `SESSIONMUNCH_BIN` |
+| `test/extension.e2e.test.mjs` | Real Chromium (new headless) loads the unpacked extension in a throwaway profile, with a profile-local host manifest, a loopback fixture server and all other traffic blocked. It asserts the host stored provisional records and that a page-only canary never reaches the browser profile on disk. | `CHROMIUM_BIN`, `SESSIONMUNCH_BIN` |
+
+Without those variables, the tests that need them are skipped.
+
+**Not yet proven:**
+- live enrollment;
+- real provider DOM nesting for the `UNVERIFIED` selectors;
+- per-message native IDs on either provider (pending the BTO `browser_attribute_names` probe);
+- live edit, regenerate and logout;
+- export parity on real data (D15).
+
+## Requirements a real surface must meet
+
+These are checks, not assumptions. Each surface (ChatGPT web, Claude web, and
+any desktop app) needs an owner decision and an owner-selected harmless
+thread before a profile for it is written.
+
+1. **Native conversation ID** must be in the page URL as a UUID that matches
+   the account export's conversation ID for the same thread.
+2. **Native message ID** must be present on each rendered message, and it
+   must equal the export's message ID for the same message. If it is absent,
+   or it differs from the export (for example a DOM-local ID), the surface
+   fails closed: nothing is captured for it.
+3. **A finality signal** must reliably mark streaming, interrupted and
+   stopped turns. Without one, only post-completion rescans are safe; that
+   needs evidence before use.
+4. **Visible text boundary:** the profile's text selector must cover
+   rendered message text only. Tool calls, artifacts, citations, attachments
+   and hidden reasoning stay out unless separately approved.
+5. **Edit and regeneration behaviour** must be observed on a harmless
+   thread. Does an edit keep the message ID? Does regeneration create a new
+   one? Is the old branch still rendered?
+6. **Account label:** use the same stable non-secret label as exports. A
+   collector must never read account identity from cookies or storage.
+7. **Supported access only.** No private APIs, response interception,
+   cookie or storage reads, credential handling, or automated sending.
+   Enrollment is per thread or per tab with explicit owner action, and stops
+   on logout or revocation.
+8. **Desktop apps** (Electron) offer no supported injection point.
+   Desktop-originated threads are covered only when viewed on the web or
+   through an account export. The collector makes no desktop claim.
+9. **Transport:** records leave the page only through the local runner (or a
+   future reviewed browser extension) into the local import. There is no
+   direct network send from the page.
+10. **Acceptance evidence** for each surface:
+    - exact app or site version;
+    - an ID equality check against an export of the same thread;
+    - replay, edit, regeneration and restart checks;
+    - a privacy check for hidden reasoning and tool content;
+    - the coverage limits written down.
+
+Until a surface passes all of these, use account export (historical only) for
+it.

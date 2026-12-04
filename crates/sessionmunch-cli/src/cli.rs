@@ -232,6 +232,10 @@ pub enum Command {
     /// Import native harness history into the session event ledger.
     #[command(subcommand)]
     Import(ImportCommand),
+    /// Native-messaging host for user-enrolled web chat observation
+    /// (MUNCH-022 prototype): sanitizes and durably stores visible turns.
+    #[command(subcommand)]
+    CaptureHost(CaptureHostCommand),
     /// Search preserved session events (commands, prompts, tool output)
     /// across every project, machine, and harness.
     #[command(name = "search-events")]
@@ -269,13 +273,80 @@ pub enum ImportCommand {
     /// sanitized, queued in a crash-safe local spool, and delivered to the hub
     /// idempotently; unsupported or unreadable stores are reported by name.
     Sessions(ImportSessionsArgs),
-    /// Import selected ChatGPT or Claude account conversation JSON exports.
+    /// Import selected ChatGPT or Claude account conversation JSON exports,
+    /// or live finalized visible turns observed by a cooperative collector.
     /// The desktop and web chat surfaces share account-level conversation IDs.
     Chats(ImportChatsArgs),
 }
 
+/// Hosted chat input kind: historical account export or live observation.
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+pub enum ChatInputFormat {
+    /// Provider account export conversation JSON (historical, not live).
+    #[default]
+    Export,
+    /// `sessionmunch.observed-visible-turn.v1` NDJSON from a user-enrolled
+    /// live collector; same identity as the export, finalized turns only.
+    Observed,
+}
+
+/// `capture-host` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum CaptureHostCommand {
+    /// Speak Chrome native messaging on stdin/stdout (launched by the browser).
+    Serve(CaptureHostServeArgs),
+    /// Allow one (provider, conversation UUID) to be captured.
+    Enroll(CaptureHostEnrollArgs),
+    /// Report-only one-to-one comparison of provisional observations with an
+    /// explicit export. Never promotes anything.
+    Reconcile(CaptureHostReconcileArgs),
+}
+
+/// Arguments for `capture-host serve`.
+#[derive(Debug, Args)]
+pub struct CaptureHostServeArgs {
+    /// Byte cap per lane file, in MiB; beyond it writes are refused (backpressure).
+    #[arg(long, default_value_t = 64)]
+    pub lane_cap_mib: u64,
+    /// Extension origin passed by the browser (accepted, not trusted).
+    #[arg(hide = true)]
+    pub origin: Option<String>,
+    /// Window handle passed by the browser on some platforms (ignored).
+    #[arg(long, hide = true)]
+    pub parent_window: Option<String>,
+}
+
+/// Arguments for `capture-host enroll`.
+#[derive(Debug, Args)]
+pub struct CaptureHostEnrollArgs {
+    #[arg(long, value_enum)]
+    pub provider: ChatExportProvider,
+    /// Native conversation UUID from the page URL.
+    #[arg(long)]
+    pub conversation: String,
+    /// Explicitly allow quarantined provisional capture for this conversation.
+    #[arg(long, default_value_t = false)]
+    pub provisional: bool,
+}
+
+/// Arguments for `capture-host reconcile`.
+#[derive(Debug, Args)]
+pub struct CaptureHostReconcileArgs {
+    #[arg(long, value_enum)]
+    pub provider: ChatExportProvider,
+    /// Stable non-secret account label used for the export.
+    #[arg(long)]
+    pub account: String,
+    /// Provisional lane NDJSON file.
+    #[arg(long)]
+    pub provisional: PathBuf,
+    /// Extracted export conversation JSON.
+    #[arg(long)]
+    pub export: PathBuf,
+}
+
 /// Hosted conversation JSON export provider.
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum ChatExportProvider {
     #[value(name = "chatgpt")]
     ChatGpt,
@@ -289,6 +360,9 @@ pub struct ImportChatsArgs {
     /// Stable non-secret account label, reused across desktop and web exports.
     #[arg(long)]
     pub account: String,
+    /// Input kind: `export` (account export JSON) or `observed` (live NDJSON).
+    #[arg(long, value_enum, default_value_t = ChatInputFormat::Export)]
+    pub format: ChatInputFormat,
     /// Explicit destination workspace; do not mix private account history with shared projects.
     #[arg(long)]
     pub workspace: String,

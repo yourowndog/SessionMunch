@@ -6,6 +6,7 @@
 
 mod artifact;
 mod artifact_client;
+mod capture_host;
 mod digest;
 mod drain;
 mod harness;
@@ -33,6 +34,11 @@ pub use crate::drain::{
 };
 /// Crash-safe local spooling and idempotent drain for remote session events.
 pub use crate::spool::{Spool, SpoolBatch, SpoolConfig, SpoolError, SpoolMetrics, SpooledRecord};
+pub use capture_host::{
+    CAPTURE_PROTOCOL, CaptureHost, Inbound, MAX_FRAME_BYTES, Outbound, PROVISIONAL_TURN_SCHEMA,
+    ProvisionalRecord, ReconcileCounts, enroll, enroll_with_provisional, enrollment_path,
+    read_frame, read_provisional, reconcile, write_frame,
+};
 pub use harness::{
     LaunchMode, LaunchPlan, ManagedHarness, allows_native_session_adoption, apply_yolo,
     build_launch_plan, has_native_session_selector, kiro_explicit_session_id,
@@ -47,7 +53,8 @@ pub use history_import::{
     discover_harness_history, export_discovered, retain_within_cutoff, to_session_events,
 };
 pub use hosted_chat_history::{
-    HostedChat, HostedChatExport, HostedChatProvider, read_hosted_chat_export,
+    HostedChat, HostedChatExport, HostedChatProvider, OBSERVED_TURN_SCHEMA,
+    read_hosted_chat_export, read_observed_visible_turns,
 };
 pub use repository::{RepositoryIdentity, inspect_repository};
 pub use snapshot::{

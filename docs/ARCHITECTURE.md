@@ -511,9 +511,14 @@ auth                 user                 completions
 handoffs             purge-session        compact
 api-key              export-okf            snapshot-harness-history
 import               search-events        artifact
+capture-host
 ```
 
 Run `sessionmunch --help` for the full tree.
+
+`capture-host` is the MUNCH-022 prototype native-messaging host for
+user-enrolled web chat observation (sole sanitizer/identity authority;
+separate canonical and provisional lanes); see `docs/web-capture-host.md`.
 
 `auto-improve-report` is read-only by default; `--stage` creates one pending
 telemetry report page for audit/approval without staging learning-memory edits.
