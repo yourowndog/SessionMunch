@@ -51,7 +51,7 @@ Records use `deny_unknown_fields`. Error replies never echo content.
 - **Reconciliation per page load.** Reconciliation runs separately for each `session_epoch`, so a browser reload that re-observes the same turns never causes false ambiguity.
   - Within one epoch, a DOM node recreated by virtualized scrolling mints a new observation ID. Equal turns then exceed the export count and are reported `ambiguous`: fail-closed by design.
 - **Enrollment and lane files.** Open refuses any group/world-accessible or symlinked enrollment file or existing lane file. Enrollment never follows or replaces a planted temp path.
-- **Concurrent enrollment.** A running host re-reads enrollment when it sees an unknown conversation, so an `enroll` run while the host is up takes effect without a restart.
+- **Concurrent enrollment and revocation.** Every authorization re-reads the private enrollment file; removing or downgrading an entry takes effect without a host restart, and malformed or unreadable state denies writes. The extension binds each collector to its enrolled conversation and rechecks enrollment on its existing lifecycle timer. It stops on denial or changed route. This does not claim instantaneous browser-side observation revocation or real-provider acceptance.
 - **`volatile_gap` messages.** These content-free messages are validated and stored in a separate `gaps/` lane, then acknowledged with `lane: "gap"`.
 - **Validation.** `surface` must be `web`, `desktop` or `mobile`. Timestamps must parse as RFC 3339. Outbound frames are capped at 1 MiB.
 - **Hello.** It accepts optional `extension_version`/`active_origins` and ignores them.

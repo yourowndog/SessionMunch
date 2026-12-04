@@ -115,3 +115,15 @@ test("provisional mode is opt-in: off means identity-less turns are only counted
   assert.equal(counts.provisional_emitted, 0);
   assert.ok(counts.no_message_id >= 6);
 });
+
+test("enrolled collector stops before scanning a same-document route switch", async () => {
+  const page = await openPage(browser, fixture("claude-shape.html", `/chat/${CLAUDE}`));
+  await installCollector(page, P.claude, "claude", { provisional: true, enrolledConversationId: CLAUDE });
+  await page.evaluate("window.__fixtureStep(1)");
+  await drain(page, 40);
+  assert.equal((await drainProvisional(page)).length, 1);
+  await page.evaluate(`location.hash = "/chat/${OTHER}"; user("out-of-scope synthetic canary")`);
+  await drain(page, 40);
+  assert.deepEqual(await drainProvisional(page), []);
+  assert.equal(await page.evaluate("globalThis.__smCollector.stopped()"), true);
+});

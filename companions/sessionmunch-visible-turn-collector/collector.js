@@ -130,6 +130,10 @@
 
     function scan() {
       if (!observer && started) return;
+      if (options?.enrolledConversationId && conversationId() !== options.enrolledConversationId) {
+        stop();
+        return;
+      }
       if (profile.authWallSelector && global.document.querySelector(profile.authWallSelector)) {
         counts.stopped_auth_wall += 1;
         stop();

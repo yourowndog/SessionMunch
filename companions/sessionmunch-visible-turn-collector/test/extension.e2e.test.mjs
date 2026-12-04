@@ -162,3 +162,38 @@ test("extension fails closed: unenrolled chat and canonical-only chat emit zero 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("running MV3 and host stop durable capture after enrollment removal", { skip: !(BIN && CHROMIUM) }, async () => {
+  const env = cleanEnv();
+  const { root, port, server, browser } = await setupExtServer(env, {
+    enrollFlags: [["--provider", "claude", "--conversation", CONV, "--provisional"]],
+  });
+  try {
+    const page = await openPage(browser, `http://127.0.0.1:${port}/chat/${CONV}`);
+    await driveFixture(page, "before-revoke");
+    const lane = join(env.SESSIONMUNCH_DATA_DIR, "capture-host", "provisional", "provisional-claude.ndjson");
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline && !(existsSync(lane) && readFileSync(lane, "utf8").includes("before-revoke"))) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(existsSync(lane) && readFileSync(lane, "utf8").includes("before-revoke"));
+    const before = readFileSync(lane);
+    const enrollment = join(env.SESSIONMUNCH_DATA_DIR, "capture-host", "enrolled.json");
+    const replacement = enrollment + ".test-revoke";
+    writeFileSync(replacement, "[]", { mode: 0o600 });
+    const { renameSync } = await import("node:fs");
+    renameSync(replacement, enrollment);
+    // Trigger a new observation immediately, then again after the lifecycle
+    // revalidation interval. Neither is allowed to reach durable storage.
+    const insert = (label) => page.evaluate(`(() => { const s = document.createElement("script"); s.textContent = ${JSON.stringify("user(" + JSON.stringify(label) + ")")}; document.documentElement.appendChild(s); s.remove(); return true; })()`);
+    await insert("after-revoke-immediate");
+    await new Promise((r) => setTimeout(r, 1500));
+    await insert("after-revoke-later");
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.deepEqual(readFileSync(lane), before);
+  } finally {
+    await browser?.close();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

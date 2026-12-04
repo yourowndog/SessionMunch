@@ -548,17 +548,12 @@ impl CaptureHost {
         Ok(true)
     }
 
-    /// Enrollment check that picks up concurrent `enroll` runs: on a miss or
-    /// non-provisional cached entry the file is re-read (with the same
-    /// private-file checks); a failed reload keeps the previous map, so it can
-    /// only ever fail closed.
+    /// Recheck the current private enrollment file before each authorization.
+    /// Revocation, downgrade, malformed or inaccessible enrollment must not
+    /// leave a previously granted permission active in a running host.
     fn enrollment_state(&mut self, provider: &str, conversation: &str) -> (bool, bool) {
         let key = (provider.to_owned(), conversation.to_owned());
-        if !matches!(self.enrolled.get(&key), Some(true))
-            && let Ok(fresh) = load_enrollment(&self.root)
-        {
-            self.enrolled = fresh;
-        }
+        self.enrolled = load_enrollment(&self.root).unwrap_or_default();
         match self.enrolled.get(&key) {
             Some(&prov) => (true, prov),
             None => (false, false),
@@ -1311,6 +1306,55 @@ mod tests {
         let report = reconcile(&more, &export);
         assert_eq!(report[CONV].ambiguous, 3);
         assert_eq!(report[CONV].matched, 2);
+    }
+
+    #[test]
+    fn running_host_revokes_or_downgrades_cached_enrollment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cap");
+        let mut h = host(&root, 1 << 20);
+        assert_eq!(h.enrollment_state("claude", CONV), (true, true));
+        let path = enrollment_path(&root);
+        let replace = |bytes: &[u8]| {
+            let tmp = root.join("test-replace");
+            fs::write(&tmp, bytes).unwrap();
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::rename(&tmp, &path).unwrap();
+        };
+        replace(b"[]");
+        assert_eq!(h.enrollment_state("claude", CONV), (false, false));
+        assert_eq!(
+            h.handle_frame(&prov(
+                1,
+                &Uuid::new_v4().to_string(),
+                "revoked",
+                None,
+                "final"
+            )),
+            CaptureHost::nack(1, "not_enrolled")
+        );
+        assert!(!h.lane_file("provisional", "claude").exists());
+        enroll(&root, "claude", CONV).unwrap();
+        assert_eq!(h.enrollment_state("claude", CONV), (true, false));
+        assert_eq!(
+            h.handle_frame(&prov(
+                2,
+                &Uuid::new_v4().to_string(),
+                "downgraded",
+                None,
+                "final"
+            )),
+            CaptureHost::nack(2, "provisional_not_enrolled")
+        );
+        enroll_with_provisional(&root, "claude", CONV, true).unwrap();
+        assert_eq!(h.enrollment_state("claude", CONV), (true, true));
+        replace(b"malformed");
+        assert_eq!(h.enrollment_state("claude", CONV), (false, false));
+        assert_eq!(
+            h.handle_frame(&turn(3, "malformed", Some(MSG))),
+            CaptureHost::nack(3, "not_enrolled")
+        );
+        assert!(!h.lane_file("canonical", "claude").exists());
     }
 
     #[test]
