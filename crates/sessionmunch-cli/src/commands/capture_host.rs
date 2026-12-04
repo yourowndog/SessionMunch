@@ -7,7 +7,8 @@
 use anyhow::{Context as _, Result};
 use sessionmunch_core::Sanitizer;
 use sessionmunch_workstream::{
-    CaptureHost, HostedChatProvider, enroll, read_hosted_chat_export, read_provisional, reconcile,
+    CaptureHost, HostedChatProvider, enroll_with_provisional, read_hosted_chat_export,
+    read_provisional, reconcile,
 };
 
 use crate::cli::{CaptureHostCommand, ChatExportProvider};
@@ -32,10 +33,11 @@ pub fn run(config: &Config, command: CaptureHostCommand) -> Result<()> {
             host.serve(&mut stdin.lock(), &mut stdout.lock())
         }
         CaptureHostCommand::Enroll(args) => {
-            enroll(
+            enroll_with_provisional(
                 &root(config),
                 provider_name(args.provider),
                 &args.conversation,
+                args.provisional,
             )?;
             println!("enrolled");
             Ok(())

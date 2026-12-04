@@ -1,21 +1,69 @@
-// MV3 service worker: bridge content-script records to the native capture
-// host. Memory only (no chrome.storage); see transport.js.
+// MV3 service worker: fail-closed enrollment gating and memory-only
+// bridging of verified enrolled records to the native capture host.
 import { createTransport } from "./transport.js";
 
 const HOST = "com.sessionmunch.capture_host";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let stopped = null;
+const verifiedConversations = new Map(); // `${provider}:${uuid}` -> { enrolled, provisional }
 const transport = createTransport({
   connect: () => chrome.runtime.connectNative(HOST),
-  onStop: (reason) => { stopped = reason; },
+  onStop: (reason) => {
+    stopped = reason;
+    verifiedConversations.clear();
+  },
 });
 
+function convKey(provider, conversationId) {
+  if (provider !== "claude" && provider !== "chatgpt") return null;
+  if (typeof conversationId !== "string" || !UUID_RE.test(conversationId)) return null;
+  return `${provider}:${conversationId.toLowerCase()}`;
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
-  if (message && message.type === "records") {
-    for (const record of message.canonical || []) transport.enqueue("turn", record);
-    for (const record of message.provisional || []) transport.enqueue("provisional", record);
-    transport.reconnect();
+  if (!message || typeof message !== "object") return false;
+  if (message.type === "check_enrollment") {
+    const key = convKey(message.provider, message.conversationId);
+    if (!key || stopped !== null) {
+      reply({ enrolled: false, provisional: false, stopped });
+      return false;
+    }
+    transport
+      .checkEnrollment(message.provider, message.conversationId.toLowerCase())
+      .then((res) => {
+        const enrolled = Boolean(res.enrolled) && stopped === null;
+        const provisional = enrolled && Boolean(res.provisional);
+        if (enrolled) verifiedConversations.set(key, { enrolled, provisional });
+        else verifiedConversations.delete(key);
+        reply({ enrolled, provisional, stopped });
+      })
+      .catch(() => {
+        verifiedConversations.delete(key);
+        reply({ enrolled: false, provisional: false, stopped });
+      });
+    return true;
   }
-  if (message && (message.type === "records" || message.type === "status")) {
+  if (message.type === "records") {
+    let enqueued = false;
+    if (stopped === null) {
+      for (const record of message.canonical || []) {
+        const key = record && convKey(record.provider, record.conversation_id);
+        if (key && verifiedConversations.get(key)?.enrolled) {
+          if (transport.enqueue("turn", record)) enqueued = true;
+        }
+      }
+      for (const record of message.provisional || []) {
+        const key = record && convKey(record.provider, record.conversation_id);
+        if (key && verifiedConversations.get(key)?.provisional) {
+          if (transport.enqueue("provisional", record)) enqueued = true;
+        }
+      }
+      if (enqueued) transport.reconnect();
+    }
+    reply({ stopped, stats: transport.stats() });
+    return false;
+  }
+  if (message.type === "status") {
     reply({ stopped, stats: transport.stats() });
   }
   return false;

@@ -1127,6 +1127,7 @@ fn capture_host_canonical_converges_with_export_and_provisional_stays_quarantine
             "claude",
             "--conversation",
             cid,
+            "--provisional",
         ])
         .output()
         .unwrap();

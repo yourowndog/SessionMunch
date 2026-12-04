@@ -324,6 +324,9 @@ pub struct CaptureHostEnrollArgs {
     /// Native conversation UUID from the page URL.
     #[arg(long)]
     pub conversation: String,
+    /// Explicitly allow quarantined provisional capture for this conversation.
+    #[arg(long, default_value_t = false)]
+    pub provisional: bool,
 }
 
 /// Arguments for `capture-host reconcile`.

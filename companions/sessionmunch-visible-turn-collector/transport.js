@@ -7,12 +7,14 @@
 //
 // - nack backpressure|storage, or the in-memory bound -> stop (fail closed):
 //   no new records are accepted; unacked ones stay in memory, never on disk.
-// - nack invalid|not_enrolled|identity_required|not_final|empty|no_hello ->
+// - nack invalid|not_enrolled|provisional_not_enrolled|identity_required|not_final|empty|no_hello ->
 //   that record is poison for this host: dropped and counted, never retried.
 // - disconnect -> keep everything unacked; `reconnect()` (or the next record)
 //   opens a new port, re-handshakes and resends in sequence order.
 export const PROTOCOL = "sessionmunch.capture-host.v1";
+export const MAX_FRAME_BYTES = 1024 * 1024;
 const FATAL = new Set(["backpressure", "storage"]);
+const encoder = new TextEncoder();
 
 export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024 * 1024, onStop = () => {} }) {
   let seq = 0;
@@ -21,11 +23,17 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
   let stopReason = null;
   let pendingBytes = 0;
   const pending = new Map(); // seq -> { type, record, bytes }
+  const pendingChecks = new Map(); // seq -> { provider, conversationId, resolve, timer }
   const stats = { acked: 0, rejected: {}, sent: 0, reconnects: 0 };
 
   function stop(reason) {
     if (stopReason === null) {
       stopReason = reason;
+      for (const [s, check] of pendingChecks) {
+        clearTimeout(check.timer);
+        pendingChecks.delete(s);
+        check.resolve({ enrolled: false, provisional: false, stopped: reason });
+      }
       onStop(reason);
     }
   }
@@ -37,7 +45,19 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
     stats.sent += 1;
   }
 
+  function sendCheck(s) {
+    const check = pendingChecks.get(s);
+    if (!check || !port || !ready) return;
+    port.postMessage({
+      type: "check_enrollment",
+      seq: s,
+      provider: check.provider,
+      conversation_id: check.conversationId,
+    });
+  }
+
   function flush() {
+    for (const s of [...pendingChecks.keys()].sort((a, b) => a - b)) sendCheck(s);
     for (const s of [...pending.keys()].sort((a, b) => a - b)) send(s);
   }
 
@@ -45,6 +65,17 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
     if (message.type === "ready" && message.protocol === PROTOCOL) {
       ready = true;
       flush();
+    } else if (message.type === "enrollment") {
+      const check = pendingChecks.get(message.seq);
+      if (check) {
+        clearTimeout(check.timer);
+        pendingChecks.delete(message.seq);
+        check.resolve({
+          enrolled: Boolean(message.enrolled),
+          provisional: Boolean(message.provisional),
+          stopped: stopReason,
+        });
+      }
     } else if (message.type === "ack") {
       const entry = pending.get(message.seq);
       if (entry) {
@@ -53,6 +84,13 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
         stats.acked += 1;
       }
     } else if (message.type === "nack") {
+      const check = pendingChecks.get(message.seq);
+      if (check) {
+        clearTimeout(check.timer);
+        pendingChecks.delete(message.seq);
+        check.resolve({ enrolled: false, provisional: false, stopped: stopReason });
+        return;
+      }
       if (FATAL.has(message.reason)) {
         stop(message.reason);
         return;
@@ -76,15 +114,42 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
       if (port === opened) {
         port = null;
         ready = false;
+        for (const [s, check] of pendingChecks) {
+          clearTimeout(check.timer);
+          pendingChecks.delete(s);
+          check.resolve({ enrolled: false, provisional: false, stopped: stopReason });
+        }
       }
     });
     opened.postMessage({ type: "hello", protocol: PROTOCOL });
   }
 
   return {
+    checkEnrollment(provider, conversationId, timeoutMs = 3000) {
+      if (stopReason !== null) {
+        return Promise.resolve({ enrolled: false, provisional: false, stopped: stopReason });
+      }
+      return new Promise((resolve) => {
+        seq += 1;
+        const s = seq;
+        const timer = setTimeout(() => {
+          if (pendingChecks.delete(s)) {
+            resolve({ enrolled: false, provisional: false, stopped: stopReason });
+          }
+        }, timeoutMs);
+        pendingChecks.set(s, { provider, conversationId, resolve, timer });
+        ensurePort();
+        sendCheck(s);
+      });
+    },
     enqueue(type, record) {
       if (type !== "turn" && type !== "provisional") throw new Error("unknown record type");
       if (stopReason !== null) return false;
+      const frameBytes = encoder.encode(JSON.stringify({ type, seq: seq + 1, record })).length;
+      if (frameBytes > MAX_FRAME_BYTES) {
+        stats.rejected.oversized = (stats.rejected.oversized || 0) + 1;
+        return false;
+      }
       const bytes = JSON.stringify(record).length;
       if (pending.size >= maxPending || pendingBytes + bytes > maxBytes) {
         stop("memory_bound");

@@ -36,8 +36,8 @@ pub use crate::drain::{
 pub use crate::spool::{Spool, SpoolBatch, SpoolConfig, SpoolError, SpoolMetrics, SpooledRecord};
 pub use capture_host::{
     CAPTURE_PROTOCOL, CaptureHost, Inbound, MAX_FRAME_BYTES, Outbound, PROVISIONAL_TURN_SCHEMA,
-    ProvisionalRecord, ReconcileCounts, enroll, enrollment_path, read_frame, read_provisional,
-    reconcile, write_frame,
+    ProvisionalRecord, ReconcileCounts, enroll, enroll_with_provisional, enrollment_path,
+    read_frame, read_provisional, reconcile, write_frame,
 };
 pub use harness::{
     LaunchMode, LaunchPlan, ManagedHarness, allows_native_session_adoption, apply_yolo,

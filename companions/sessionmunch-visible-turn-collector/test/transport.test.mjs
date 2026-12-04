@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createTransport } from "../transport.js";
+import { MAX_FRAME_BYTES, createTransport } from "../transport.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = process.env.SESSIONMUNCH_BIN;
@@ -21,7 +21,7 @@ function isolated() {
   const root = mkdtempSync(join(tmpdir(), "sm-transport-"));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(SESSIONMUNCH|AI_MEMORY)_/.test(k)));
   Object.assign(env, { HOME: join(root, "home"), SESSIONMUNCH_DATA_DIR: join(root, "data"), SESSIONMUNCH_IGNORE_MARKER: "1" });
-  const enrolled = spawnSync(BIN, ["capture-host", "enroll", "--provider", "claude", "--conversation", CONV], { env });
+  const enrolled = spawnSync(BIN, ["capture-host", "enroll", "--provider", "claude", "--conversation", CONV, "--provisional"], { env });
   assert.equal(enrolled.status, 0, String(enrolled.stderr));
   return { root, env, lanes: join(root, "data", "capture-host"), cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
@@ -215,4 +215,45 @@ test("browser side never persists, fetches or reads cookies (static check)", () 
   const manifest = JSON.parse(readFileSync(join(root, "extension", "manifest.json"), "utf8"));
   assert.deepEqual(manifest.permissions, ["nativeMessaging"]);
   assert.equal(manifest.host_permissions, undefined);
+});
+
+test("checkEnrollment reports enrolled/provisional flags and fails closed for unenrolled or missing host", { skip }, async () => {
+  const iso = isolated();
+  const CANON_ONLY = "d3d3d3d3-0000-4000-8000-00000000d3d3";
+  assert.equal(spawnSync(BIN, ["capture-host", "enroll", "--provider", "claude", "--conversation", CANON_ONLY], { env: iso.env }).status, 0);
+  const ports = [];
+  try {
+    const t = createTransport({ connect: () => { const p = hostPort(BIN, iso.env); ports.push(p); return p; } });
+    assert.deepEqual(await t.checkEnrollment("claude", CONV), { enrolled: true, provisional: true, stopped: null });
+    assert.deepEqual(await t.checkEnrollment("claude", CANON_ONLY), { enrolled: true, provisional: false, stopped: null });
+    assert.deepEqual(await t.checkEnrollment("claude", STRANGER), { enrolled: false, provisional: false, stopped: null });
+
+    // Canonical-only conversation rejects provisional records at host.
+    assert.equal(t.enqueue("provisional", prov(1, CANON_ONLY)), true);
+    await until(() => t.stats().pending === 0);
+    assert.equal(t.stats().rejected.provisional_not_enrolled, 1);
+
+    // Missing host fails closed on checkEnrollment.
+    const tBad = createTransport({ connect: () => { const p = hostPort(join(HERE, "no-such-host-binary"), iso.env); ports.push(p); return p; } });
+    assert.deepEqual(await tBad.checkEnrollment("claude", CONV), { enrolled: false, provisional: false, stopped: null });
+  } finally {
+    ports.forEach((p) => p.kill());
+    iso.cleanup();
+  }
+});
+
+test("oversized single record (>1 MiB UTF-8 frame) is rejected cleanly without crashing or reconnect loop", { skip }, async () => {
+  const iso = isolated();
+  const ports = [];
+  try {
+    const t = createTransport({ connect: () => { const p = hostPort(BIN, iso.env); ports.push(p); return p; } });
+    const huge = { ...prov(1), text: "x".repeat(MAX_FRAME_BYTES) };
+    assert.equal(t.enqueue("provisional", huge), false);
+    assert.equal(t.stats().rejected.oversized, 1);
+    assert.equal(t.stats().pending, 0);
+    assert.equal(ports.length, 0);
+  } finally {
+    ports.forEach((p) => p.kill());
+    iso.cleanup();
+  }
 });

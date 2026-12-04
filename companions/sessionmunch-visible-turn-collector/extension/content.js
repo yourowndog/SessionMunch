@@ -1,34 +1,88 @@
-// Content script: run the collector on an enrolled chat page and hand records
-// to the background worker. Text stays in memory; nothing is stored here.
-// Profiles come from profiles.js.
+// Content script: fail closed until the native host confirms enrollment for
+// the current (provider, conversation_id). Never reads DOM on unenrolled URLs.
 (function main() {
   "use strict";
   const PROFILES = globalThis.__sessionmunchProfiles;
   const host = location.hostname;
   const isLoopbackTest = host === "127.0.0.1" || host === "localhost";
-  let provider = null;
-  if (host === "claude.ai" || (isLoopbackTest && location.pathname.startsWith("/chat/"))) provider = "claude";
-  if (host === "chatgpt.com" || (isLoopbackTest && location.pathname.startsWith("/c/"))) provider = "chatgpt";
-  if (!provider) return;
-  const collector = globalThis.__sessionmunchVisibleTurnCollector.createCollector(PROFILES[provider], {
-    provider,
-    surface: "web",
-    provisional: true,
-  });
-  collector.start();
-  const timer = setInterval(() => {
-    if (collector.stopped()) {
-      clearInterval(timer);
-      return;
+
+  function parseTarget() {
+    let provider = null;
+    if (host === "claude.ai" || (isLoopbackTest && location.pathname.startsWith("/chat/"))) provider = "claude";
+    else if (host === "chatgpt.com" || (isLoopbackTest && location.pathname.startsWith("/c/"))) provider = "chatgpt";
+    if (!provider) return null;
+    const profile = PROFILES[provider];
+    const match = location.href.match(new RegExp(profile.conversationIdPattern));
+    if (!match) return null;
+    return { provider, conversationId: match[1].toLowerCase() };
+  }
+
+  let activeKey = null;
+  let activeCollector = null;
+  let drainTimer = null;
+  let checkToken = 0;
+
+  function stopActive() {
+    if (drainTimer !== null) {
+      clearInterval(drainTimer);
+      drainTimer = null;
     }
-    const canonical = collector.drain();
-    const provisional = collector.drainProvisional();
-    if (canonical.length === 0 && provisional.length === 0) return;
-    chrome.runtime.sendMessage({ type: "records", canonical, provisional }, (reply) => {
-      if (reply && reply.stopped) {
-        collector.stop();
-        clearInterval(timer);
-      }
+    if (activeCollector) {
+      activeCollector.stop();
+      activeCollector = null;
+    }
+    activeKey = null;
+  }
+
+  function startFor(target, provisional) {
+    const collector = globalThis.__sessionmunchVisibleTurnCollector.createCollector(PROFILES[target.provider], {
+      provider: target.provider,
+      surface: "web",
+      provisional: Boolean(provisional),
     });
-  }, 500);
+    collector.start();
+    activeCollector = collector;
+    activeKey = `${target.provider}:${target.conversationId}`;
+    drainTimer = setInterval(() => {
+      if (collector.stopped()) {
+        stopActive();
+        return;
+      }
+      const canonical = collector.drain();
+      const provisionalBatch = collector.drainProvisional();
+      if (canonical.length === 0 && provisionalBatch.length === 0) return;
+      chrome.runtime.sendMessage(
+        { type: "records", canonical, provisional: provisionalBatch },
+        (reply) => {
+          if (chrome.runtime.lastError || (reply && reply.stopped)) {
+            stopActive();
+          }
+        },
+      );
+    }, 500);
+  }
+
+  function syncToLocation() {
+    const target = parseTarget();
+    const nextKey = target ? `${target.provider}:${target.conversationId}` : null;
+    if (nextKey === activeKey) return;
+    stopActive();
+    if (!target) return;
+    const token = ++checkToken;
+    chrome.runtime.sendMessage(
+      { type: "check_enrollment", provider: target.provider, conversationId: target.conversationId },
+      (reply) => {
+        if (token !== checkToken || chrome.runtime.lastError) return;
+        const current = parseTarget();
+        if (!current || `${current.provider}:${current.conversationId}` !== nextKey) return;
+        if (!reply || reply.enrolled !== true || reply.stopped) return;
+        startFor(current, Boolean(reply.provisional));
+      },
+    );
+  }
+
+  syncToLocation();
+  addEventListener("popstate", syncToLocation);
+  addEventListener("hashchange", syncToLocation);
+  setInterval(syncToLocation, 500);
 })();

@@ -140,6 +140,15 @@ pub enum Inbound {
         /// The raw observation.
         record: RawProvisionalTurn,
     },
+    /// Content-free enrollment check from browser extension before starting DOM observation.
+    CheckEnrollment {
+        /// Sender sequence, echoed in the reply.
+        seq: u64,
+        /// `chatgpt` or `claude`.
+        provider: String,
+        /// Native conversation UUID.
+        conversation_id: String,
+    },
     /// Content-free notice that the browser lost `lost_count` observations
     /// (never text); recorded durably in the gap lane.
     VolatileGap {
@@ -174,6 +183,15 @@ pub enum Outbound {
         seq: u64,
         /// `canonical`, `provisional` or `gap`.
         lane: String,
+    },
+    /// Fail-closed enrollment status for a `(provider, conversation_id)`.
+    Enrollment {
+        /// Echoed sequence.
+        seq: u64,
+        /// Whether the conversation is enrolled for canonical capture.
+        enrolled: bool,
+        /// Whether provisional capture is explicitly opted in for this conversation.
+        provisional: bool,
     },
     /// Nothing was written. `reason` is a fixed code, never content.
     Nack {
@@ -246,7 +264,7 @@ pub struct ProvisionalRecord {
 pub struct CaptureHost {
     root: PathBuf,
     sanitizer: Sanitizer,
-    enrolled: HashSet<(String, String)>,
+    enrolled: HashMap<(String, String), bool>,
     lane_cap_bytes: u64,
     greeted: bool,
 }
@@ -365,15 +383,50 @@ fn timestamp_ok(value: Option<&str>) -> bool {
     value.is_none_or(|t| t.parse::<jiff::Timestamp>().is_ok())
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum EnrollmentEntry {
+    Legacy(String, String),
+    WithProvisional(String, String, bool),
+}
+
+impl EnrollmentEntry {
+    fn into_parts(self) -> (String, String, bool) {
+        match self {
+            Self::Legacy(p, c) => (p, c, false),
+            Self::WithProvisional(p, c, prov) => (p, c, prov),
+        }
+    }
+
+    fn from_parts(p: String, c: String, prov: bool) -> Self {
+        if prov {
+            Self::WithProvisional(p, c, true)
+        } else {
+            Self::Legacy(p, c)
+        }
+    }
+}
+
+fn parse_enrollment_bytes(raw: &[u8]) -> Result<Vec<(String, String, bool)>> {
+    let entries: Vec<EnrollmentEntry> =
+        serde_json::from_slice(raw).context("malformed enrollment file")?;
+    Ok(entries
+        .into_iter()
+        .map(EnrollmentEntry::into_parts)
+        .collect())
+}
+
 /// Read the enrollment file, refusing symlinks and non-private files.
-fn load_enrollment(root: &Path) -> Result<HashSet<(String, String)>> {
+fn load_enrollment(root: &Path) -> Result<HashMap<(String, String), bool>> {
     let path = enrollment_path(root);
     if private_file_len(&path)?.is_none() {
-        return Ok(HashSet::new());
+        return Ok(HashMap::new());
     }
-    let list: Vec<(String, String)> =
-        serde_json::from_slice(&fs::read(&path)?).context("malformed enrollment file")?;
-    Ok(list.into_iter().collect())
+    let mut map = HashMap::new();
+    for (p, c, prov) in parse_enrollment_bytes(&fs::read(&path)?)? {
+        map.entry((p, c)).and_modify(|e| *e |= prov).or_insert(prov);
+    }
+    Ok(map)
 }
 
 /// The enrollment file under a capture root.
@@ -382,26 +435,45 @@ pub fn enrollment_path(root: &Path) -> PathBuf {
     root.join("enrolled.json")
 }
 
-/// Add one `(provider, conversation UUID)` to the enrollment file.
+/// Add one `(provider, conversation UUID)` to the enrollment file (canonical-only).
 ///
 /// # Errors
 /// Fails on an invalid provider/UUID or I/O error.
 pub fn enroll(root: &Path, provider: &str, conversation_id: &str) -> Result<()> {
+    enroll_with_provisional(root, provider, conversation_id, false)
+}
+
+/// Add one `(provider, conversation UUID)` to the enrollment file with explicit
+/// `provisional` opt-in.
+///
+/// # Errors
+/// Fails on an invalid provider/UUID or I/O error.
+pub fn enroll_with_provisional(
+    root: &Path,
+    provider: &str,
+    conversation_id: &str,
+    provisional: bool,
+) -> Result<()> {
     if !provider_ok(provider) {
         bail!("provider must be chatgpt or claude");
     }
     let id = uuid(conversation_id).context("conversation must be a UUID")?;
     ensure_private_dir(root)?;
     let path = enrollment_path(root);
-    let mut list: Vec<(String, String)> = match private_file_len(&path)? {
-        Some(_) => {
-            serde_json::from_slice(&fs::read(&path)?).context("malformed enrollment file")?
-        }
+    let mut list = match private_file_len(&path)? {
+        Some(_) => parse_enrollment_bytes(&fs::read(&path)?)?,
         None => Vec::new(),
     };
-    if !list.iter().any(|(p, c)| p == provider && *c == id) {
-        list.push((provider.to_owned(), id));
+    if let Some((_, _, existing_prov)) = list.iter_mut().find(|(p, c, _)| p == provider && *c == id)
+    {
+        *existing_prov |= provisional;
+    } else {
+        list.push((provider.to_owned(), id, provisional));
     }
+    let serialized: Vec<EnrollmentEntry> = list
+        .into_iter()
+        .map(|(p, c, prov)| EnrollmentEntry::from_parts(p, c, prov))
+        .collect();
     let tmp = root.join(".enrolled.json.tmp");
     match fs::symlink_metadata(&tmp) {
         Ok(meta) if meta.file_type().is_file() => fs::remove_file(&tmp)?,
@@ -410,7 +482,7 @@ pub fn enroll(root: &Path, provider: &str, conversation_id: &str) -> Result<()> 
     }
     {
         let mut f = create_new_private(&tmp)?;
-        f.write_all(&serde_json::to_vec_pretty(&list)?)?;
+        f.write_all(&serde_json::to_vec_pretty(&serialized)?)?;
         f.sync_all()?;
     }
     fs::rename(&tmp, &path)?;
@@ -476,17 +548,25 @@ impl CaptureHost {
         Ok(true)
     }
 
-    /// Enrollment check that picks up concurrent `enroll` runs: on a miss the
-    /// file is re-read (with the same private-file checks); a failed reload
-    /// keeps the previous set, so it can only ever fail closed.
-    fn is_enrolled(&mut self, provider: &str, conversation: &str) -> bool {
+    /// Enrollment check that picks up concurrent `enroll` runs: on a miss or
+    /// non-provisional cached entry the file is re-read (with the same
+    /// private-file checks); a failed reload keeps the previous map, so it can
+    /// only ever fail closed.
+    fn enrollment_state(&mut self, provider: &str, conversation: &str) -> (bool, bool) {
         let key = (provider.to_owned(), conversation.to_owned());
-        if !self.enrolled.contains(&key)
+        if !matches!(self.enrolled.get(&key), Some(true))
             && let Ok(fresh) = load_enrollment(&self.root)
         {
             self.enrolled = fresh;
         }
-        self.enrolled.contains(&key)
+        match self.enrolled.get(&key) {
+            Some(&prov) => (true, prov),
+            None => (false, false),
+        }
+    }
+
+    fn is_enrolled(&mut self, provider: &str, conversation: &str) -> bool {
+        self.enrollment_state(provider, conversation).0
     }
 
     fn nack(seq: u64, reason: &str) -> Outbound {
@@ -516,6 +596,11 @@ impl CaptureHost {
             }
             Inbound::Turn { seq, record } if self.greeted => self.canonical(seq, &record),
             Inbound::Provisional { seq, record } if self.greeted => self.provisional(seq, &record),
+            Inbound::CheckEnrollment {
+                seq,
+                provider,
+                conversation_id,
+            } if self.greeted => self.check_enrollment(seq, &provider, &conversation_id),
             Inbound::VolatileGap {
                 seq,
                 provider,
@@ -533,7 +618,31 @@ impl CaptureHost {
             ),
             Inbound::Turn { seq, .. }
             | Inbound::Provisional { seq, .. }
+            | Inbound::CheckEnrollment { seq, .. }
             | Inbound::VolatileGap { seq, .. } => Self::nack(seq, "no_hello"),
+        }
+    }
+
+    fn check_enrollment(&mut self, seq: u64, provider: &str, conversation_id: &str) -> Outbound {
+        if !provider_ok(provider) {
+            return Outbound::Enrollment {
+                seq,
+                enrolled: false,
+                provisional: false,
+            };
+        }
+        let Some(conversation) = uuid(conversation_id) else {
+            return Outbound::Enrollment {
+                seq,
+                enrolled: false,
+                provisional: false,
+            };
+        };
+        let (enrolled, provisional) = self.enrollment_state(provider, &conversation);
+        Outbound::Enrollment {
+            seq,
+            enrolled,
+            provisional,
         }
     }
 
@@ -600,8 +709,12 @@ impl CaptureHost {
         if !surface_ok(r.surface.as_deref()) || !timestamp_ok(r.observed_at.as_deref()) {
             return Self::nack(seq, "invalid");
         }
-        if !self.is_enrolled(&r.provider, &conversation) {
+        let (enrolled, provisional_allowed) = self.enrollment_state(&r.provider, &conversation);
+        if !enrolled {
             return Self::nack(seq, "not_enrolled");
+        }
+        if !provisional_allowed {
+            return Self::nack(seq, "provisional_not_enrolled");
         }
         let supersedes = match r.supersedes.as_deref() {
             None => None,
@@ -860,7 +973,7 @@ mod tests {
     const EPOCH: &str = "33333333-3333-4333-8333-333333333333";
 
     fn host(root: &Path, cap: u64) -> CaptureHost {
-        enroll(root, "claude", CONV).unwrap();
+        enroll_with_provisional(root, "claude", CONV, true).unwrap();
         let mut h = CaptureHost::open(root, Sanitizer::default(), cap).unwrap();
         assert_eq!(
             h.handle_frame(
@@ -909,7 +1022,7 @@ mod tests {
     }
 
     /// Sanitized by the canonical scrubber (typed label, trailing whitespace
-    /// kept), durable and private before the ACK.
+    /// trimmed), durable and private before the ACK.
     #[test]
     fn canonical_turn_is_sanitized_durable_and_private() {
         let dir = tempfile::tempdir().unwrap();
@@ -1198,5 +1311,91 @@ mod tests {
         let report = reconcile(&more, &export);
         assert_eq!(report[CONV].ambiguous, 3);
         assert_eq!(report[CONV].matched, 2);
+    }
+
+    #[test]
+    fn check_enrollment_and_provisional_opt_in_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cap");
+        enroll(&root, "claude", CONV).unwrap();
+        let mut h = CaptureHost::open(&root, Sanitizer::default(), 1 << 20).unwrap();
+        assert_eq!(
+            h.handle_frame(
+                json!({"type":"check_enrollment","seq":1,"provider":"claude","conversation_id":CONV})
+                    .to_string()
+                    .as_bytes()
+            ),
+            CaptureHost::nack(1, "no_hello")
+        );
+        assert_eq!(
+            h.handle_frame(
+                json!({"type":"hello","protocol":CAPTURE_PROTOCOL})
+                    .to_string()
+                    .as_bytes()
+            ),
+            Outbound::Ready {
+                protocol: CAPTURE_PROTOCOL.into()
+            }
+        );
+        assert_eq!(
+            h.handle_frame(
+                json!({"type":"check_enrollment","seq":2,"provider":"claude","conversation_id":CONV})
+                    .to_string()
+                    .as_bytes()
+            ),
+            Outbound::Enrollment {
+                seq: 2,
+                enrolled: true,
+                provisional: false
+            }
+        );
+        assert_eq!(
+            h.handle_frame(&prov(
+                3,
+                &Uuid::new_v4().to_string(),
+                "blocked",
+                None,
+                "final"
+            )),
+            CaptureHost::nack(3, "provisional_not_enrolled")
+        );
+        assert_eq!(
+            h.handle_frame(
+                json!({"type":"check_enrollment","seq":4,"provider":"claude","conversation_id":"44444444-4444-4444-8444-444444444444"})
+                    .to_string()
+                    .as_bytes()
+            ),
+            Outbound::Enrollment {
+                seq: 4,
+                enrolled: false,
+                provisional: false
+            }
+        );
+        enroll_with_provisional(&root, "claude", CONV, true).unwrap();
+        assert_eq!(
+            h.handle_frame(
+                json!({"type":"check_enrollment","seq":5,"provider":"claude","conversation_id":CONV})
+                    .to_string()
+                    .as_bytes()
+            ),
+            Outbound::Enrollment {
+                seq: 5,
+                enrolled: true,
+                provisional: true
+            }
+        );
+        assert_eq!(
+            h.handle_frame(&prov(
+                6,
+                &Uuid::new_v4().to_string(),
+                "allowed",
+                None,
+                "final"
+            )),
+            Outbound::Ack {
+                seq: 6,
+                lane: "provisional".into()
+            }
+        );
     }
 }

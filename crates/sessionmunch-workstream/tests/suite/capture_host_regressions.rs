@@ -8,8 +8,8 @@
 //!   PASSES GREEN (and must remain GREEN after fixes).
 use crate::{
     CAPTURE_PROTOCOL, CaptureHost, HostedChat, HostedChatExport, HostedChatProvider,
-    MAX_FRAME_BYTES, Outbound, ProvisionalRecord, ReconcileCounts, enroll, read_hosted_chat_export,
-    read_observed_visible_turns, read_provisional, reconcile, write_frame,
+    MAX_FRAME_BYTES, Outbound, ProvisionalRecord, ReconcileCounts, enroll, enroll_with_provisional,
+    read_hosted_chat_export, read_observed_visible_turns, read_provisional, reconcile, write_frame,
 };
 use serde_json::json;
 use sessionmunch_core::{AgentKind, NewWorkstreamEvent, Sanitizer, SessionId, WorkstreamEventKind};
@@ -24,7 +24,7 @@ const EPOCH_1: &str = "33333333-3333-4333-8333-333333333301";
 const EPOCH_2: &str = "33333333-3333-4333-8333-333333333302";
 
 fn open_greeted_host(root: &Path, conv: &str) -> CaptureHost {
-    enroll(root, "claude", conv).expect("enroll");
+    enroll_with_provisional(root, "claude", conv, true).expect("enroll");
     let mut host = CaptureHost::open(root, Sanitizer::default(), 1 << 20).expect("open host");
     let ready = host.handle_frame(
         json!({ "type": "hello", "protocol": CAPTURE_PROTOCOL })
