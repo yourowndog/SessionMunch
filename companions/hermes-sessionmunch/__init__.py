@@ -280,7 +280,7 @@ class _McpClient:
     """Minimal MCP client for sessionmunch over HTTP transport.
 
     Wraps JSON-RPC 2.0 calls to the sessionmunch MCP endpoint.  The server is
-    expected at ``mcp_url`` (default: Weakling's shared sessionmunch.service).
+    expected at ``mcp_url`` (default: a local server at http://127.0.0.1:49374/mcp).
 
     Auth: the live server answers 401 without a bearer token. Every CLI-agent
     node authenticates via a node-local ``Authorization: Bearer ***`` header,
@@ -486,7 +486,7 @@ class SessionMunchProvider(MemoryProvider):
 
     Communicates with the sessionmunch Rust server over its MCP HTTP transport.
     The server runs independently (managed by systemd or similar); this plugin
-    connects to it at ``mcp_url`` (default: Weakling's shared sessionmunch.service).
+    connects to it at ``mcp_url`` (default: a local server at http://127.0.0.1:49374/mcp).
 
     Profile isolation: all config paths use ``hermes_home`` from ``initialize()``.
     """
