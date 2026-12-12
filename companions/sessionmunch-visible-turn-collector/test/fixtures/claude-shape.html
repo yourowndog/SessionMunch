@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- SYNTHETIC fixture modelling the claude.ai structure observed read-only on
      2026-11-30 (feed of turns; user [data-testid=user-message]; assistant
-     [data-is-streaming]; per-turn <time datetime>; no message-id attribute).
+     [data-testid=assistant-message][data-is-streaming]; per-turn <time datetime>; no message-id attribute).
      Not provider markup. Conversation id comes from the path or #/chat/<uuid>. -->
 <html><head><meta charset="utf-8"><title>synthetic claude-shape</title>
 <style>.hidden-reasoning{display:none}</style></head>
@@ -10,20 +10,32 @@
 "use strict";
 const feed = document.getElementById("feed");
 let last = null;
+// ?rows=1 adds the live transcript-row shape: one [data-transcript-row] per
+// message carrying a native row id (data-of) and exactly one <time datetime>.
+const ROWS = new URLSearchParams(location.search).has("rows");
+const uuid = () => "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => (Math.random() * 16 | 0).toString(16));
+function asRow(el) {
+  if (!ROWS) return;
+  el.setAttribute("data-transcript-row", "");
+  el.setAttribute("data-of", uuid());
+  if (!el.querySelector("time")) el.insertAdjacentHTML("beforeend", '<time datetime="2026-11-30T12:00:05Z"></time>');
+}
 function user(text) {
   const el = document.createElement("div");
   el.innerHTML = '<div data-testid="user-message"><p></p></div><div role="toolbar"><time datetime="2026-11-30T12:00:00Z">now</time><button>Edit</button></div>';
   el.querySelector("p").textContent = text;
+  asRow(el);
   feed.appendChild(el);
   return el.querySelector('[data-testid="user-message"]');
 }
 function assistant(text, streaming) {
   // Content and toolbar are siblings here (real nesting UNVERIFIED).
   const wrap = document.createElement("div");
-  wrap.innerHTML = '<div data-is-streaming="false"><div class="body"><p></p><span class="hidden-reasoning">synthetic hidden reasoning</span></div></div><div role="toolbar"><button>Copy</button><time datetime="2026-11-30T12:00:01Z">now</time></div>';
+  wrap.innerHTML = '<div data-testid="assistant-message" data-is-streaming="false"><div class="body"><p></p><span class="hidden-reasoning">synthetic hidden reasoning</span></div></div><div role="toolbar"><button>Copy</button><time datetime="2026-11-30T12:00:01Z">now</time></div>';
   const el = wrap.firstElementChild;
   el.setAttribute("data-is-streaming", streaming ? "true" : "false");
   el.querySelector("p").textContent = text;
+  asRow(wrap);
   feed.appendChild(wrap);
   return el;
 }

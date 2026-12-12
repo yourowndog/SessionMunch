@@ -8,9 +8,17 @@
 <script>
 "use strict";
 const thread = document.getElementById("thread");
-function turn(label, text) {
+// id adds the live identity shape: data-chatgpt-search-message-ids on the turn,
+// data-accepted-prompt-id on a user body, and the final-response marker.
+function turn(label, text, id) {
   const el = document.createElement("div");
   el.innerHTML = '<h4></h4><div class="markdown"><p></p></div><div role="group"><button>Copy message</button></div>';
+  if (id) {
+    el.setAttribute("data-chatgpt-search-message-ids", id);
+    const body = el.querySelector(".markdown");
+    if (label === "You said:") body.setAttribute("data-accepted-prompt-id", id);
+    else body.setAttribute("data-chatgpt-assistant-response", "");
+  }
   el.querySelector("h4").textContent = label;
   el.querySelector("p").textContent = text;
   thread.appendChild(el);

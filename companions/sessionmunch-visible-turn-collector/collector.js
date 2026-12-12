@@ -59,6 +59,7 @@
         conversation,
         epoch: newUuid(),
         lastCanonical: new Map(),
+        seenNative: new Set(), liveUser: null, liveFresh: new Set(), initialized: false,
         elements: new WeakMap(),
         seen: {
           no_conversation_id: new WeakSet(),
@@ -76,7 +77,7 @@
     }
 
     function conversationId() {
-      const match = conversationPattern.exec(global.location.href);
+      const match = conversationPattern.exec(profile.pathOnly ? global.location.pathname : global.location.href);
       const id = match && match[1];
       return id && UUID.test(id) ? id.toLowerCase() : null;
     }
@@ -173,6 +174,28 @@
         for (const { element } of found) countOnce("no_conversation_id", element);
         return;
       }
+      const nativeId = (element, role) => {
+        const raw = profile.messageIdResolver ? profile.messageIdResolver(element, role) :
+          (profile.messageIdAttribute ? element.getAttribute(profile.messageIdAttribute) : null);
+        return raw && UUID.test(raw) ? raw.toLowerCase() : null;
+      };
+      // Untimed ChatGPT history stays provisional. Only a new accepted user ID
+      // seen during a real streaming episode can establish a fresh pair.
+      if (profile.livePairOnly) {
+        const ids = found.map(({element, role}) => nativeId(element, role));
+        const streaming = Boolean(global.document.querySelector(profile.globalStreamingSelector));
+        const lastUser = found.findLastIndex(x => x.role === "user");
+        const uid = ids[lastUser];
+        if (state.initialized && streaming && uid && !state.seenNative.has(uid)) state.liveUser = uid;
+        if (!streaming && state.liveUser && uid === state.liveUser) {
+          const last = found.length - 1;
+          if (last > lastUser && found[last].role === "assistant" && ids[last] && finality(found[last].element, "assistant") === "final") {
+            state.liveFresh.add(uid); state.liveFresh.add(ids[last]); state.liveUser = null;
+          }
+        }
+        for (const id of ids) if (id) state.seenNative.add(id);
+        state.initialized = true;
+      }
       found.forEach(({ element, role }, index) => {
         if (role !== "user" && role !== "assistant") {
           countOnce("unsupported_role", element);
@@ -185,9 +208,9 @@
         }
         const text = visibleText(element);
         if (text.trim().length === 0) return;
-        const rawId = profile.messageIdAttribute ? element.getAttribute(profile.messageIdAttribute) : null;
+        const rawId = nativeId(element, role);
         const now = new Date().toISOString();
-        if (rawId && UUID.test(rawId)) {
+        if (rawId && (!profile.livePairOnly || state.liveFresh.has(rawId) || occurredAt(element))) {
           if (fin !== "final") {
             countOnce("non_final", element);
             return;
@@ -222,8 +245,8 @@
     }
 
     function occurredAt(element) {
-      let raw = null;
-      if (profile.occurredAtAttribute) raw = element.getAttribute(profile.occurredAtAttribute);
+      let raw = profile.occurredAtResolver ? profile.occurredAtResolver(element) : null;
+      if (!raw && profile.occurredAtAttribute) raw = element.getAttribute(profile.occurredAtAttribute);
       if (!raw && profile.occurredAtSelector) {
         const node = element.querySelector(profile.occurredAtSelector);
         raw = node && node.getAttribute("datetime");

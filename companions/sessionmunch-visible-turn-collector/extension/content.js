@@ -12,7 +12,7 @@
     else if (host === "chatgpt.com" || (isLoopbackTest && location.pathname.startsWith("/c/"))) provider = "chatgpt";
     if (!provider) return null;
     const profile = PROFILES[provider];
-    const match = location.href.match(new RegExp(profile.conversationIdPattern));
+    const match = (profile.pathOnly ? location.pathname : location.href).match(new RegExp(profile.conversationIdPattern));
     if (!match) return null;
     return { provider, conversationId: match[1].toLowerCase() };
   }
