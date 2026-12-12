@@ -96,6 +96,23 @@ The collector also ships as an unpacked MV3 extension prototype for the local ca
 
 Without those variables, the tests that need them are skipped.
 
+**Queue status (read-only).** `extension/status.html` shows the background
+transport counters: `pending`, `connected`, `open`, `stopped`, `acked`,
+`sent`, `reconnects` and a `rejected` total. Open
+`chrome-extension://<extension id>/status.html` in the same browser profile.
+It sends the existing `{type: "status"}` message and shows numbers and state
+names only, never turn text, conversation IDs or credentials. It is not
+web-accessible, so provider pages cannot load it, and it adds no permission.
+`pending` is the count of records not yet acknowledged as durably stored by
+the host. Reloading or stopping the extension discards them.
+
+**Provider controls inside a turn.** A profile can list
+`textExcludeSelectors`. The exact rendered label of a matching control at the
+very end of the turn text is removed, with the line break before it. The
+ChatGPT profile uses `["button"]`, so its "Show more" expander on long user
+messages does not create a second revision of the same message. A label
+inside the text is kept.
+
 **Not yet proven:**
 - live enrollment;
 - real provider DOM nesting for the `UNVERIFIED` selectors;

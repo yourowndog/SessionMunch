@@ -127,3 +127,31 @@ test("enrolled collector stops before scanning a same-document route switch", as
   assert.deepEqual(await drainProvisional(page), []);
   assert.equal(await page.evaluate("globalThis.__smCollector.stopped()"), true);
 });
+
+test("chatgpt-shape: a rendered Show more expander is not a new revision", async () => {
+  const run = async (profile) => {
+    const page = await openPage(browser, fixture("chatgpt-shape.html", `/c/${GPT}`));
+    await installCollector(page, profile, "chatgpt", { provisional: true });
+    const first = await stepAll(page);
+    // The provider later renders an expander inside the long user message body.
+    await page.evaluate(`document.querySelector("#thread > div .markdown")
+      .insertAdjacentHTML("beforeend", "<button>Show more</button>")`);
+    assert.deepEqual(await drain(page, 20), []);
+    return { page, first, later: await drainProvisional(page) };
+  };
+  const { page, first, later } = await run(P.chatgpt);
+  assert.deepEqual(first.map((r) => [r.role, r.text]), [["user", "synthetic question"], ["assistant", "synthetic answer"]]);
+  assert.deepEqual(later, [], "expander label must not produce a superseding observation");
+  // A real edit of the same turn is still observed, without the label.
+  await page.evaluate(`document.querySelector("#thread > div .markdown p").textContent = "synthetic question (edited)"`);
+  await drain(page, 20);
+  const edited = await drainProvisional(page);
+  assert.deepEqual(edited.map((r) => [r.role, r.text]), [["user", "synthetic question (edited)"]]);
+  assert.equal(edited[0].supersedes, first[0].observation_id);
+  // Control: without the exclusion the label leaks in as a revision (the live bug).
+  const { textExcludeSelectors, ...bare } = P.chatgpt;
+  assert.deepEqual(textExcludeSelectors, ["button"]);
+  const control = await run(bare);
+  assert.equal(control.later.length, 1);
+  assert.match(control.later[0].text, /^synthetic question\n+Show more$/);
+});

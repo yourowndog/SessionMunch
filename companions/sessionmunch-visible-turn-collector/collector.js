@@ -125,7 +125,26 @@
       const target = profile.textSelector ? element.querySelector(profile.textSelector) : element;
       // innerText follows rendering, so hidden content is omitted. No trimming
       // or scrubbing here: the Rust host is the only normalizer.
-      return target ? target.innerText : "";
+      if (!target) return "";
+      let text = target.innerText;
+      // Provider controls rendered inside the turn body (ChatGPT's "Show more"
+      // expander) are UI, not turn text. Remove only an exact rendered control
+      // label at the very end, plus the line break before it; a label inside
+      // the text is left alone. The Rust host still does all normalization.
+      const labels = (profile.textExcludeSelectors || [])
+        .flatMap((sel) => [...target.querySelectorAll(sel)])
+        .map((control) => control.innerText)
+        .filter((label) => label && label.trim());
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const label of labels) {
+          if (text.endsWith(label)) {
+            text = text.slice(0, -label.length).replace(/\n+$/, "");
+            changed = true;
+          }
+        }
+      }
+      return text;
     }
 
     function scan() {

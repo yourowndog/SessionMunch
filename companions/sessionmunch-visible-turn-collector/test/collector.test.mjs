@@ -183,3 +183,31 @@ test("emitted NDJSON imports with stable identity (dry run)", { skip: !process.e
   assert.equal(replay.harnesses[0].events_queued, 4, JSON.stringify(replay));
   assert.ok(replay.harnesses[0].losses.some((l) => l.includes("4 repeated observations")), JSON.stringify(replay));
 });
+
+test("native-id turn: trailing expander label keeps the same revision; inner text is kept", async () => {
+  const run = async (exclude) => {
+    const page = await openPage(browser, withIds);
+    await installCollector(page, exclude ? { ...profile, textExcludeSelectors: ["button"] } : profile, "claude");
+    await page.evaluate("window.__fixtureStep(1)");
+    await page.evaluate("window.__fixtureStep(2)");
+    const first = await drain(page);
+    await page.evaluate(`document.querySelector("article .fixture-text")
+      .insertAdjacentHTML("beforeend", "<br><button>Show more</button>")`);
+    return { page, first, later: await drain(page) };
+  };
+  const { page, first, later } = await run(true);
+  const user = first.find((r) => r.role === "user");
+  assert.equal(user.text, "fixture question");
+  assert.deepEqual(later, [], "same native id, same visible text: no new revision");
+  // A label that is not at the end is turn text and is kept.
+  await page.evaluate(`document.querySelector("article .fixture-text")
+    .insertAdjacentHTML("beforeend", " and more")`);
+  const kept = await drain(page);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].message_id, user.message_id, "native identity preserved");
+  assert.match(kept[0].text, /Show more/);
+  const control = await run(false);
+  assert.equal(control.later.length, 1, "without the exclusion the label is a new revision");
+  assert.equal(control.later[0].message_id, user.message_id);
+  assert.match(control.later[0].text, /^fixture question\nShow more$/);
+});
