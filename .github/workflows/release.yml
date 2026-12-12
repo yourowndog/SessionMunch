@@ -483,7 +483,7 @@ jobs:
 
   github-release:
     name: github release
-    needs: [binary, macos, windows, validate-version]
+    needs: [binary, macos, windows, validate-version, check-secrets]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -521,20 +521,39 @@ jobs:
           )
 
       - name: Generate release body
+        env:
+          VERSION: ${{ needs.validate-version.outputs.version }}
+          DOCKER_ENABLED: ${{ needs.check-secrets.outputs.docker_enabled }}
+          AUR_ENABLED: ${{ needs.check-secrets.outputs.aur_enabled }}
         run: |
-          echo "## Checksums (SHA256)" > body.md
+          set -euo pipefail
+          # Release notes are this version's CHANGELOG section, verbatim.
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > body.md
+          if ! grep -q '[^[:space:]]' body.md; then
+            echo "CHANGELOG.md has no [$VERSION] section" >&2
+            exit 1
+          fi
+          echo "" >> body.md
+          echo "## Checksums (SHA256)" >> body.md
           echo '```' >> body.md
           cat artifacts/*.sha256 >> body.md
           echo '```' >> body.md
           echo "" >> body.md
           echo "## Install" >> body.md
           echo '```bash' >> body.md
-          echo "# Arch Linux (AUR)" >> body.md
-          echo "yay -S sessionmunch-bin      # prebuilt Linux x86_64/aarch64 binary" >> body.md
-          echo "yay -S sessionmunch          # builds from source" >> body.md
-          echo "" >> body.md
-          echo "# Docker" >> body.md
-          echo "docker pull yourowndog/sessionmunch:${{ needs.validate-version.outputs.version }}" >> body.md
+          # Only advertise channels this run actually publishes.
+          if [ "$AUR_ENABLED" = "true" ]; then
+            echo "# Arch Linux (AUR)" >> body.md
+            echo "yay -S sessionmunch-bin      # prebuilt Linux x86_64/aarch64 binary" >> body.md
+            echo "yay -S sessionmunch          # builds from source" >> body.md
+            echo "" >> body.md
+          fi
+          if [ "$DOCKER_ENABLED" = "true" ]; then
+            echo "# Docker" >> body.md
+            echo "docker pull yourowndog/sessionmunch:${VERSION}" >> body.md
+            echo "" >> body.md
+          fi
+          echo "# Linux x86_64/aarch64: download the matching sessionmunch-linux-<arch>.tar.gz below." >> body.md
           echo "" >> body.md
           echo "# macOS aarch64/x86_64 (no toolchain): download the matching sessionmunch-macos-<arch>.tar.gz below," >> body.md
           echo "# extract it, and follow the bundled docs/macos.md." >> body.md
@@ -549,10 +568,17 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.validate-version.outputs.version }}
         run: |
+          # Stays --latest: the install wrappers download from releases/latest.
+          # 0.x releases are labelled experimental in the title instead.
+          case "$VERSION" in
+            0.*) title="$GITHUB_REF_NAME (experimental)" ;;
+            *) title="$GITHUB_REF_NAME" ;;
+          esac
           gh release create "$GITHUB_REF_NAME" artifacts/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
+            --title "$title" \
             --notes-file body.md \
             --latest
 

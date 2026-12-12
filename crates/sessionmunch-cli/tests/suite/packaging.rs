@@ -294,7 +294,10 @@ fn docker_publish_jobs_use_prebuilt_binaries() {
     assert!(release.contains("artifact: sessionmunch-linux-aarch64"));
     assert!(release.contains("artifact: sessionmunch-macos-aarch64"));
     assert!(release.contains("artifact: sessionmunch-macos-x86_64"));
-    assert!(release.contains("needs: [binary, macos, windows, validate-version]"));
+    assert!(release.contains("needs: [binary, macos, windows, validate-version, check-secrets]"));
+    // The wrappers download from releases/latest, so every release must be latest.
+    assert!(release.contains("--latest"));
+    assert!(!release.contains("--prerelease"));
     assert!(release.contains("target: runtime-prebuilt-amd64"));
     assert!(release.contains("target: runtime-prebuilt-arm64"));
 

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+First public SessionMunch release. It is **experimental**: the core store,
+hooks, MCP server, history import and backup/restore are tested on Linux,
+macOS and Windows in CI, but the items below are not yet proven in real use.
+
+### Known limitations
+
+- **Browser visible-turn capture is a prototype.** The extension, collector
+  and native capture host are tested only against synthetic pages. A live
+  capture on a real ChatGPT or Claude conversation has not been accepted, and
+  the provider page shapes it relies on can change without notice.
+- The visible-turn collector JavaScript suite runs by hand, not in CI.
+- Release artifacts are GitHub-hosted binaries only, published as the
+  latest release with an "(experimental)" title. Docker Hub and AUR
+  packages are not published for this release.
+- JEV is a planned optional reranker, not an enabled provider.
+- Hosted account-export import is checked against fixtures, not against every
+  real export variant.
+
 ### Changed
 - Bring the deployed fleet collector fixes into the repository: canonical turns sent by the extension no longer carry the NDJSON `schema` tag that made the capture host reject every one of them; conversation IDs are matched on the URL path only, including ChatGPT project chats; Claude message IDs and times come from unambiguous transcript rows; ChatGPT message IDs are canonical only for a freshly streamed pair. Synthetic tests cover each rule.
 - Stop the visible-turn collector from recording ChatGPT's "Show more" expander label as turn text. The label made the same native message reappear as a new revision with a later `observed_at`. Profiles can now list `textExcludeSelectors`; only an exact trailing control label is removed.
