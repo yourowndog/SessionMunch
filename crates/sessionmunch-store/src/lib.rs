@@ -66,13 +66,13 @@ pub use reader::{
     ActivityWindow, AgentSessionCount, AuditEvent, AuditLogFilter, AutoImproveCandidateSession,
     BriefPageBody, BriefingPage, BriefingSnapshot, ClientActivity, ContaminationFinding,
     ContaminationReport, ContaminationSummary, ContradictionEdge, DecayCandidate, DecayTombstone,
-    DerivedIndexStatus, EmbeddingTripleCount, FeedbackFinding, GraphVia, HealthDetail, HealthPage,
-    ObservationHit, ObservationOrder, ObservationPage, ObservationPageResult, ObservationRecord,
-    OpenSession, PageAuthor, PageHit, PageHitWithMeta, PageLinks, PageMeta, PageSummary,
-    PassageHit, ProjectSummary, ReaderPool, ReindexTargetStatus, RelatedPage, RrfContributions,
-    ScopeRow, SearchExplain, SessionDependentRows, SessionEndDisposition, SessionSummary,
-    SettledPage, StatusCounts, StorageStatus, StoredEmbedding, StoredPageBody, WorkspaceScopeRow,
-    WorkspaceSummary, f32_vec_to_bytes,
+    DerivedIndexStatus, EmbeddingTripleCount, FeedbackFinding, GlobalPassageFilter, GraphVia,
+    HealthDetail, HealthPage, ObservationHit, ObservationOrder, ObservationPage,
+    ObservationPageResult, ObservationRecord, OpenSession, PageAuthor, PageHit, PageHitWithMeta,
+    PageLinks, PageMeta, PageSummary, PassageHit, ProjectSummary, ReaderPool, ReindexTargetStatus,
+    RelatedPage, RrfContributions, ScopeRow, SearchExplain, SessionDependentRows,
+    SessionEndDisposition, SessionSummary, SettledPage, StatusCounts, StorageStatus,
+    StoredEmbedding, StoredPageBody, WorkspaceScopeRow, WorkspaceSummary, f32_vec_to_bytes,
 };
 pub use retrieval_tuning::{RetrievalTuning, is_session_recall_query};
 pub use scope::{
@@ -81,7 +81,10 @@ pub use scope::{
     lookup_global_scope, resolve_many_existing_scopes,
 };
 pub use session_consolidation::{SESSION_CONSOLIDATION_MAX_ATTEMPTS, SessionConsolidationJob};
-pub use session_events::MAX_TRANSCRIPT_EVENTS;
+pub use session_events::{
+    MAX_TRANSCRIPT_EVENTS, MAX_VISIBLE_TURN_SCAN, VisibleTurn, VisibleTurnPage,
+    VisibleTurnPageStatus,
+};
 pub use sessionmunch_core::session_events::SessionEventHit;
 pub use users::{
     LoginUser, TOKEN_HASH_LEN, TOKEN_RAW_LEN, TokenPepper, generate_token, hash_token,
@@ -656,7 +659,7 @@ mod tests {
         let mut conn = Connection::open(&db_path).unwrap();
         migrations::run_to(&mut conn, 23).unwrap();
         let ws = ops::get_or_create_workspace(&mut conn, "default").unwrap();
-        let proj = ops::get_or_create_project(&mut conn, &ws, "app", None).unwrap();
+        let proj = ops::tests::seed_legacy_project(&mut conn, &ws, "app", None).unwrap();
         // Era-appropriate raw insert: this fixture stops at V23 on purpose,
         // while `stage_run` writes whatever columns the CURRENT schema has, and
         // every later migration that adds one would break a test about an older
@@ -4149,8 +4152,8 @@ mod tests {
             conn.pragma_update(None, "foreign_keys", "ON").unwrap();
 
             let ws = super::ops::get_or_create_workspace(&mut conn, "default").unwrap();
-            let proj =
-                super::ops::get_or_create_project(&mut conn, &ws, "sessionmunch", None).unwrap();
+            let proj = super::ops::tests::seed_legacy_project(&mut conn, &ws, "sessionmunch", None)
+                .unwrap();
             // Raw-SQL seeding: the v19-era schema predates the V36
             // `expires_at` column that current `upsert_page` writes.
             let page_id = super::ops::tests::insert_page_pre_v36(
