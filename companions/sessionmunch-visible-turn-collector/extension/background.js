@@ -49,7 +49,9 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       for (const record of message.canonical || []) {
         const key = record && convKey(record.provider, record.conversation_id);
         if (key && verifiedConversations.get(key)?.enrolled) {
-          if (transport.enqueue("turn", record)) enqueued = true;
+          // The collector schema tags persisted NDJSON; the host frame is the raw turn.
+          const { schema, ...raw } = record;
+          if (schema === "sessionmunch.observed-visible-turn.v1" && transport.enqueue("turn", raw)) enqueued = true;
         }
       }
       for (const record of message.provisional || []) {

@@ -213,3 +213,42 @@ test("running MV3 and host stop durable capture after enrollment removal", { ski
     rmSync(root, { recursive: true, force: true });
   }
 });
+test("extension -> native host: canonical transcript-row turns are acknowledged and stored", { skip: !(BIN && CHROMIUM) }, async () => {
+  const env = cleanEnv();
+  const { root, port, server, browser, id } = await setupExtServer(env, {
+    enrollFlags: [["--provider", "claude", "--conversation", CONV]],
+  });
+  try {
+    const page = await openPage(browser, `http://127.0.0.1:${port}/chat/${CONV}?rows=1`);
+    const canary = `canary-${randomUUID()}`;
+    await driveFixture(page, canary);
+    const lane = join(env.SESSIONMUNCH_DATA_DIR, "capture-host", "canonical", "observed-claude.ndjson");
+    const deadline = Date.now() + 20000;
+    let records = [];
+    while (Date.now() < deadline) {
+      records = existsSync(lane) ? readFileSync(lane, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+      if (records.some((r) => r.text.includes(canary))) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.ok(records.some((r) => r.text.includes(canary)), `canary stored; got ${records.length} records`);
+    assert.ok(records.every((r) => r.conversation_id === CONV && r.message_id && r.occurred_at));
+    // 8 native messages (edit = new revision of the same id; regeneration = new id) + canary.
+    assert.equal(new Set(records.map((r) => r.message_id)).size, 8);
+    const status = await openPage(browser, `chrome-extension://${id}/status.html`);
+    let fields = {};
+    const until = Date.now() + 5000;
+    while (Date.now() < until) {
+      fields = await status.evaluate(`Object.fromEntries([...document.querySelectorAll("dd[data-field]")]
+        .map((d) => [d.dataset.field, d.textContent]))`);
+      if (fields.pending === "0" && Number(fields.acked) >= records.length) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.equal(fields.pending, "0");
+    assert.equal(fields.rejected, "0", "the host accepts every canonical frame");
+    assert.equal(fields.stopped, "null");
+  } finally {
+    await browser?.close();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

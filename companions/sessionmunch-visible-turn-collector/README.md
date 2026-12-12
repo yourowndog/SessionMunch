@@ -115,10 +115,23 @@ ChatGPT profile uses `["button"]`, so its "Show more" expander on long user
 messages does not create a second revision of the same message. A label
 inside the text is kept.
 
+**Native identity resolvers (from the deployed fleet package).** Profiles may
+match `conversationIdPattern` against the URL path only (`pathOnly`), so a
+query or hash can never supply a conversation ID. Claude takes a message ID
+from its transcript row (`data-of`) only when the row holds exactly one
+message and exactly one `<time datetime>`, which also becomes `occurred_at`;
+anything ambiguous stays provisional. ChatGPT's untimed message IDs
+(`data-chatgpt-search-message-ids`, plus `data-accepted-prompt-id` for user
+turns) are canonical only for a pair first seen during a live streaming
+episode (`livePairOnly`); history already on the page stays provisional. The
+background worker strips the collector's NDJSON `schema` tag before sending a
+canonical turn, because the host's raw turn frame rejects unknown fields.
+Tests cover these rules with synthetic fixtures only.
+
 **Not yet proven:**
 - live enrollment;
 - real provider DOM nesting for the `UNVERIFIED` selectors;
-- per-message native IDs on either provider (pending the BTO `browser_attribute_names` probe);
+- the resolver attribute shapes above on today's provider pages (observed live in December 2026, not re-verified here);
 - live edit, regenerate and logout;
 - export parity on real data (D15).
 

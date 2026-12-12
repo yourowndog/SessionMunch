@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { drain, drainProvisional, installCollector, launch, loadSharedProfiles, openPage } from "../run.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const P = loadSharedProfiles();
+const P = loadSharedProfiles({ hashRouted: true });
 const CLAUDE = "c1c1c1c1-0000-4000-8000-00000000c1c1";
 const OTHER = "c3c3c3c3-0000-4000-8000-00000000c3c3";
 const GPT = "c2c2c2c2-0000-4000-8000-00000000c2c2";
@@ -154,4 +154,70 @@ test("chatgpt-shape: a rendered Show more expander is not a new revision", async
   const control = await run(bare);
   assert.equal(control.later.length, 1);
   assert.match(control.later[0].text, /^synthetic question\n+Show more$/);
+});
+
+test("shipped conversation patterns match only the exact chat path", () => {
+  const SHIPPED = loadSharedProfiles();
+  const id = (provider, path) => {
+    const match = new RegExp(SHIPPED[provider].conversationIdPattern).exec(path);
+    return match ? match[1] : null;
+  };
+  assert.ok(SHIPPED.claude.pathOnly && SHIPPED.chatgpt.pathOnly, "patterns run on the pathname, never the query or hash");
+  assert.equal(id("claude", `/chat/${CLAUDE}`), CLAUDE);
+  assert.equal(id("claude", `/chat/${CLAUDE}/`), CLAUDE);
+  for (const path of [`/chat/${CLAUDE}/share`, `/project/chat/${CLAUDE}`, `/new?next=/chat/${CLAUDE}`]) {
+    assert.equal(id("claude", path), null, path);
+  }
+  assert.equal(id("chatgpt", `/c/${GPT}`), GPT);
+  assert.equal(id("chatgpt", `/g/g-p-synthetic/c/${GPT}`), GPT, "project chats keep their conversation id");
+  for (const path of [`/share/c/${GPT}`, `/g/a/b/c/${GPT}`, `/c/${GPT}/extra`]) {
+    assert.equal(id("chatgpt", path), null, path);
+  }
+});
+
+test("claude transcript rows: the row id and its one time make a canonical turn; ambiguity stays provisional", async () => {
+  const page = await openPage(browser, fixture("claude-shape.html", `/chat/${CLAUDE}`).replace("#", "?rows=1#"));
+  await installCollector(page, P.claude, "claude", { provisional: true });
+  await page.evaluate("window.__fixtureStep(1); window.__fixtureStep(2)");
+  const rows = await page.evaluate(`[...document.querySelectorAll("[data-transcript-row]")].map((r) => r.getAttribute("data-of"))`);
+  const records = await drain(page, 20);
+  assert.deepEqual(records.map((r) => [r.role, r.text, r.message_id]), [
+    ["user", "synthetic question", rows[0]], ["assistant", "synthetic answer", rows[1]],
+  ]);
+  assert.ok(records.every((r) => r.occurred_at && !Number.isNaN(Date.parse(r.occurred_at))));
+  // An edit keeps the row identity: a new revision of the same native message.
+  await page.evaluate("window.__fixtureStep(3)");
+  const edited = await drain(page, 20);
+  assert.deepEqual(edited.map((r) => [r.message_id, r.text]), [[rows[0], "synthetic question (edited)"]]);
+  await drainProvisional(page);
+  // Two different times in one row, or two messages in one row: no native identity.
+  await page.evaluate(`{
+    const twoTimes = user("ambiguous time");
+    twoTimes.closest("[data-transcript-row]").insertAdjacentHTML("beforeend", \x27<time datetime="2026-11-30T13:00:00Z"></time>\x27);
+    const shared = user("shared row");
+    shared.closest("[data-transcript-row]").insertAdjacentHTML("beforeend", \x27<div data-testid="assistant-message" data-is-streaming="false"><p>same row</p></div>\x27);
+  }`);
+  assert.deepEqual(await drain(page, 20), [], "ambiguous rows never become canonical");
+  const provisional = await drainProvisional(page);
+  assert.deepEqual(provisional.map((r) => r.text).sort(), ["ambiguous time", "same row", "shared row"]);
+});
+
+test("chatgpt live pair only: history stays provisional; a fresh streamed pair is canonical", async () => {
+  const U0 = "a0a0a0a0-0000-4000-8000-00000000a0a0", A0 = "b0b0b0b0-0000-4000-8000-00000000b0b0";
+  const U1 = "a1a1a1a1-0000-4000-8000-00000000a1a1", A1 = "b1b1b1b1-0000-4000-8000-00000000b1b1";
+  const page = await openPage(browser, fixture("chatgpt-shape.html", `/c/${GPT}`));
+  await page.evaluate(`turn("You said:", "old question", "${U0}");
+    turn("ChatGPT said:", "old answer", "${A0}").querySelector(".markdown").setAttribute("data-final-response", "")`);
+  await installCollector(page, P.chatgpt, "chatgpt", { provisional: true });
+  assert.deepEqual(await drain(page, 20), [], "untimed history is never canonical");
+  assert.deepEqual((await drainProvisional(page)).map((r) => r.text), ["old question", "old answer"]);
+  await page.evaluate(`turn("You said:", "fresh question", "${U1}"); stop(); reply = turn("ChatGPT said:", "partial", "${A1}")`);
+  assert.deepEqual(await drain(page, 20), [], "nothing while streaming");
+  await page.evaluate(`reply.querySelector("p").textContent = "fresh answer";
+    reply.querySelector(".markdown").setAttribute("data-final-response", ""); document.getElementById("stop").remove()`);
+  const fresh = await drain(page, 20);
+  assert.deepEqual(fresh.map((r) => [r.role, r.message_id, r.text]), [
+    ["user", U1, "fresh question"], ["assistant", A1, "fresh answer"],
+  ]);
+  assert.ok(fresh.every((r) => !("occurred_at" in r)), "no invented occurrence time");
 });

@@ -157,11 +157,21 @@ export async function openPage(browser, url) {
 
 /** Inject the collector into a page and start observing. Options are passed
  * to createCollector (settleMs defaults to 0 so tests stay deterministic). */
+/** Profile as page source. JSON would silently drop the provider resolver functions. */
+function profileSource(profile) {
+  const entries = Object.entries(profile).map(([key, value]) => {
+    if (typeof value !== "function") return `${JSON.stringify(key)}: ${JSON.stringify(value)}`;
+    const src = value.toString();
+    return src.startsWith(`${key}(`) ? src : `${JSON.stringify(key)}: ${src}`;
+  });
+  return `({ ${entries.join(", ")} })`;
+}
+
 export async function installCollector(page, profile, provider, options = {}) {
   await page.evaluate(COLLECTOR_SOURCE);
   const opts = { provider, surface: "web", settleMs: 0, ...options };
   await page.evaluate(
-    `globalThis.__smCollector = globalThis.__sessionmunchVisibleTurnCollector.createCollector(${JSON.stringify(profile)}, ${JSON.stringify(opts)}); globalThis.__smCollector.start(); true`,
+    `globalThis.__smCollector = globalThis.__sessionmunchVisibleTurnCollector.createCollector(${profileSource(profile)}, ${JSON.stringify(opts)}); globalThis.__smCollector.start(); true`,
   );
 }
 
@@ -177,10 +187,16 @@ export async function drainProvisional(page) {
 }
 
 /** The shared provider profiles from profiles.js. */
-export function loadSharedProfiles() {
+export function loadSharedProfiles({ hashRouted = false } = {}) {
   const sandbox = {};
   new Function("globalThis", readFileSync(join(HERE, "profiles.js"), "utf8"))(sandbox);
-  return sandbox.__sessionmunchProfiles;
+  const profiles = sandbox.__sessionmunchProfiles;
+  if (!hashRouted) return profiles;
+  // file:// fixtures route by `#/chat/<uuid>`. Anchor the real path pattern on
+  // the hash instead of the pathname; everything else stays the shipped profile.
+  return Object.fromEntries(Object.entries(profiles).map(([name, p]) => [name, {
+    ...p, pathOnly: false, conversationIdPattern: p.conversationIdPattern.replace(/^\^/, "#"),
+  }]));
 }
 
 export function toNdjson(records) {
