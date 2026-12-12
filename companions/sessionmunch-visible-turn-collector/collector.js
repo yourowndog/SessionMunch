@@ -125,7 +125,31 @@
       const target = profile.textSelector ? element.querySelector(profile.textSelector) : element;
       // innerText follows rendering, so hidden content is omitted. No trimming
       // or scrubbing here: the Rust host is the only normalizer.
-      return target ? target.innerText : "";
+      if (!target) return "";
+      let text = target.innerText;
+      // Provider controls rendered inside the turn body (ChatGPT's "Show more"
+      // expander) are UI, not turn text. Each matching control is removed at
+      // most once, and only when it is the last text-bearing content of the
+      // body and its exact rendered label ends the text (plus the line break
+      // before it). Turn text that merely ends with the same words is kept.
+      // The Rust host still does all normalization.
+      const controls = [...new Set((profile.textExcludeSelectors || [])
+        .flatMap((sel) => [...target.querySelectorAll(sel)]))];
+      // Last control first (reverse document order).
+      controls.sort((a, b) => (a.compareDocumentPosition(b) & global.Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1));
+      let removed = null; // content from here on is already gone
+      for (const control of controls) {
+        const label = control.innerText;
+        if (!label || !label.trim()) continue;
+        const after = global.document.createRange();
+        after.setStartAfter(control);
+        if (removed) after.setEndBefore(removed);
+        else after.setEnd(target, target.childNodes.length);
+        if (after.toString().trim() || !text.endsWith(label)) break;
+        text = text.slice(0, -label.length).replace(/\n+$/, "");
+        removed = control;
+      }
+      return text;
     }
 
     function scan() {

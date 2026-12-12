@@ -183,3 +183,62 @@ test("emitted NDJSON imports with stable identity (dry run)", { skip: !process.e
   assert.equal(replay.harnesses[0].events_queued, 4, JSON.stringify(replay));
   assert.ok(replay.harnesses[0].losses.some((l) => l.includes("4 repeated observations")), JSON.stringify(replay));
 });
+
+test("native-id turn: trailing expander label keeps the same revision; inner text is kept", async () => {
+  const run = async (exclude) => {
+    const page = await openPage(browser, withIds);
+    await installCollector(page, exclude ? { ...profile, textExcludeSelectors: ["button"] } : profile, "claude");
+    await page.evaluate("window.__fixtureStep(1)");
+    await page.evaluate("window.__fixtureStep(2)");
+    const first = await drain(page);
+    await page.evaluate(`document.querySelector("article .fixture-text")
+      .insertAdjacentHTML("beforeend", "<br><button>Show more</button>")`);
+    return { page, first, later: await drain(page) };
+  };
+  const { page, first, later } = await run(true);
+  const user = first.find((r) => r.role === "user");
+  assert.equal(user.text, "fixture question");
+  assert.deepEqual(later, [], "same native id, same visible text: no new revision");
+  // A label that is not at the end is turn text and is kept.
+  await page.evaluate(`document.querySelector("article .fixture-text")
+    .insertAdjacentHTML("beforeend", " and more")`);
+  const kept = await drain(page);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].message_id, user.message_id, "native identity preserved");
+  assert.match(kept[0].text, /Show more/);
+  const control = await run(false);
+  assert.equal(control.later.length, 1, "without the exclusion the label is a new revision");
+  assert.equal(control.later[0].message_id, user.message_id);
+  assert.match(control.later[0].text, /^fixture question\nShow more$/);
+});
+
+test("expander removal never eats turn text that ends with the same words", async () => {
+  const exclude = { ...profile, textExcludeSelectors: ["button"] };
+  const setUser = (html) => `document.querySelector("article .fixture-text").innerHTML = ${JSON.stringify(html)}`;
+  const page = await openPage(browser, withIds);
+  await installCollector(page, exclude, "claude");
+  await page.evaluate("window.__fixtureStep(1)");
+  await page.evaluate(setUser("Please preserve Show more"));
+  await page.evaluate("window.__fixtureStep(2)");
+  const first = (await drain(page)).filter((r) => r.role === "user").at(-1);
+  assert.equal(first.text, "Please preserve Show more");
+  // Review case: real text ending in the label, then the rendered expander.
+  await page.evaluate(`document.querySelector("article .fixture-text")
+    .insertAdjacentHTML("beforeend", "<br><button>Show more</button>")`);
+  assert.deepEqual(await drain(page), [], "only the control is removed, once");
+  // A control that is not last is left in, and does not license stripping
+  // the text's own ending.
+  await page.evaluate(setUser("<button>Show more</button><br>Please preserve Show more"));
+  assert.deepEqual((await drain(page)).map((r) => r.text), ["Show more\nPlease preserve Show more"]);
+  await page.evaluate(setUser("Please preserve Show more"));
+  assert.deepEqual((await drain(page)).map((r) => r.text), ["Please preserve Show more"]);
+  // Two trailing controls are each removed once; the text's own words stay.
+  await page.evaluate(setUser("Please preserve Show more<br><button>Show more</button><button>Show more</button>"));
+  assert.deepEqual(await drain(page), []);
+  // A genuine edit is still a new revision of the same native message.
+  await page.evaluate(setUser("Please preserve Show more, edited<br><button>Show more</button>"));
+  const edited = await drain(page);
+  assert.equal(edited.length, 1);
+  assert.equal(edited[0].message_id, first.message_id);
+  assert.equal(edited[0].text, "Please preserve Show more, edited");
+});

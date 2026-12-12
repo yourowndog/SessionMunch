@@ -16,6 +16,8 @@ globalThis.__sessionmunchProfiles = {
     headingSelector: "main h4",
     headingRoles: { "You said:": "user", "ChatGPT said:": "assistant" },
     textSelector: ":scope > div", // UNVERIFIED: body element next to the heading
+    // Expand/collapse controls inside a long user message are not turn text.
+    textExcludeSelectors: ["button"],
     globalStreamingSelector: '[data-testid="stop-button"]', // UNVERIFIED (absent when idle)
     defaultFinality: { user: "final", assistant: "unknown" },
     authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)

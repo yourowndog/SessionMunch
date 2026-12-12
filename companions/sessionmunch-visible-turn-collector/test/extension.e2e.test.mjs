@@ -90,7 +90,7 @@ async function setupExtServer(env, { enrollFlags = [] } = {}) {
       }));
     },
   });
-  return { root, port, server, browser };
+  return { root, port, server, browser, id };
 }
 
 function cleanEnv() {
@@ -111,7 +111,7 @@ async function driveFixture(page, canary) {
 
 test("extension -> native host: provisional records stored only when enrolled with --provisional", { skip: !(BIN && CHROMIUM) }, async () => {
   const env = cleanEnv();
-  const { root, port, server, browser } = await setupExtServer(env, {
+  const { root, port, server, browser, id } = await setupExtServer(env, {
     enrollFlags: [["--provider", "claude", "--conversation", CONV, "--provisional"]],
   });
   try {
@@ -133,6 +133,22 @@ test("extension -> native host: provisional records stored only when enrolled wi
     assert.equal(existsSync(join(env.SESSIONMUNCH_DATA_DIR, "capture-host", "canonical", "observed-claude.ndjson")), false);
     assert.equal(statSync(lane).mode & 0o777, 0o600);
     assert.deepEqual(filesContaining(browser.profileDir, canary), []);
+    // Read-only status page: the in-memory queue is drained once the host has
+    // acknowledged durable storage, and it shows counters only.
+    const status = await openPage(browser, `chrome-extension://${id}/status.html`);
+    let fields = {};
+    const until = Date.now() + 5000;
+    while (Date.now() < until) {
+      fields = await status.evaluate(`Object.fromEntries([...document.querySelectorAll("dd[data-field]")]
+        .map((d) => [d.dataset.field, d.textContent]))`);
+      if (fields.pending === "0" && Number(fields.acked) >= 9) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.equal(fields.pending, "0");
+    assert.ok(Number(fields.acked) >= 9, `acked ${fields.acked}`);
+    assert.equal(fields.stopped, "null");
+    const body = await status.evaluate("document.body.innerText");
+    assert.ok(!body.includes(canary) && !body.includes(CONV), "status shows no turn text or conversation id");
   } finally {
     await browser?.close();
     server.close();
