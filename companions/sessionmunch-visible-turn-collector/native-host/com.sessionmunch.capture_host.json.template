@@ -1,0 +1,7 @@
+{
+  "name": "com.sessionmunch.capture_host",
+  "description": "SessionMunch capture host (MUNCH-022 prototype)",
+  "path": "@WRAPPER_PATH@",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://@EXTENSION_ID@/"]
+}

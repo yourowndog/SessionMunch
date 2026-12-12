@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, Content, Implementation, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ServerCapabilities, ServerInfo, Tool,
+    CallToolResult, ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams,
+    ProtocolVersion, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{
@@ -31,7 +31,7 @@ use sessionmunch_store::{
     StageAutoImproveRun,
 };
 use sessionmunch_store::{
-    DecayParams, PageHit, ReaderPool, ScopeName, ScopeResolver, WriterHandle,
+    DecayParams, GlobalPassageFilter, PageHit, ReaderPool, ScopeName, ScopeResolver, WriterHandle,
 };
 use sessionmunch_wiki::{Wiki, WikiError, WritePageRequest};
 
@@ -288,6 +288,158 @@ const RERANK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Microseconds in one UTC day, for `client_activity` bucketing.
 const US_PER_DAY: i64 = 86_400_000_000;
+/// The page kinds accepted by the `kinds` filter — the vocabulary the store
+/// derives from page frontmatter `kind` or the path-derived kind. Kept in
+/// sync with what `page_kind_expr` in the store emits; an unknown value is a
+/// caller error here rather than a silently-empty result set.
+const PASSAGE_PAGE_KINDS: &[&str] = &[
+    "rule",
+    "slot",
+    "session",
+    "decision",
+    "gotcha",
+    "concept",
+    "procedure",
+    "note",
+    "fact",
+];
+
+/// Build the cross-project [`GlobalPassageFilter`] from the optional
+/// hard-filter args of `memory_query`, validating them first:
+/// * `since` / `until` must be ISO-8601 instants, and `since` must not
+///   follow `until`.
+/// * `machine` / `harness` / `kinds` must be non-empty strings (an empty
+///   list is rejected so callers cannot accidentally exclude everything).
+/// * `source_projects` must be non-empty, valid project-id strings.
+///
+/// Returns `Ok(None)` when no filter arg is present, so callers keep the
+/// unrestricted default behaviour exactly as before.
+fn global_passage_filter_from_args(
+    args: &QueryArgs,
+) -> Result<Option<GlobalPassageFilter>, McpError> {
+    let parse_us = |s: &str, label: &str| -> Result<i64, McpError> {
+        jiff::Timestamp::from_str(s.trim())
+            .map(|t| t.as_microsecond())
+            .map_err(|e| {
+                McpError::internal_error(format!("{label} must be an ISO-8601 instant: {e}"), None)
+            })
+    };
+    let since_us = match args.since.as_deref() {
+        Some(s) if !s.trim().is_empty() => Some(parse_us(s, "since")?),
+        _ => None,
+    };
+    let until_us = match args.until.as_deref() {
+        Some(s) if !s.trim().is_empty() => Some(parse_us(s, "until")?),
+        _ => None,
+    };
+    if let (Some(a), Some(b)) = (since_us, until_us)
+        && a > b
+    {
+        return Err(McpError::internal_error(
+            "since must not be later than until",
+            None,
+        ));
+    }
+    let clean_list =
+        |values: &Option<Vec<String>>, label: &str| -> Result<Option<Vec<String>>, McpError> {
+            let Some(values) = values else {
+                return Ok(None);
+            };
+            let mut out = Vec::with_capacity(values.len());
+            for v in values {
+                let t = v.trim();
+                if t.is_empty() {
+                    return Err(McpError::internal_error(
+                        format!("{label} entries must be non-empty"),
+                        None,
+                    ));
+                }
+                out.push(t.to_string());
+            }
+            Ok(Some(out))
+        };
+    let machine = match clean_list(&args.machine, "machine")? {
+        Some(v) if v.is_empty() => {
+            return Err(McpError::internal_error(
+                "machine must not be an empty list (omit it to leave unconstrained)",
+                None,
+            ));
+        }
+        other => other,
+    };
+    let harness = match clean_list(&args.harness, "harness")? {
+        Some(v) if v.is_empty() => {
+            return Err(McpError::internal_error(
+                "harness must not be an empty list (omit it to leave unconstrained)",
+                None,
+            ));
+        }
+        other => other,
+    };
+    let kinds = match clean_list(&args.kinds, "kinds")? {
+        Some(v) if v.is_empty() => {
+            return Err(McpError::internal_error(
+                "kinds must not be an empty list (omit it to leave unconstrained)",
+                None,
+            ));
+        }
+        Some(v) => {
+            for k in &v {
+                if !PASSAGE_PAGE_KINDS.contains(&k.as_str()) {
+                    return Err(McpError::internal_error(
+                        format!(
+                            "kinds entry '{k}' is not a known page kind (expected one of {})",
+                            PASSAGE_PAGE_KINDS.join(", ")
+                        ),
+                        None,
+                    ));
+                }
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    let project_ids = match clean_list(&args.source_projects, "source_projects")? {
+        Some(v) if v.is_empty() => {
+            return Err(McpError::internal_error(
+                "source_projects must not be an empty list (omit it to leave unconstrained)",
+                None,
+            ));
+        }
+        Some(v) => {
+            let mut ids = Vec::with_capacity(v.len());
+            for id in v {
+                let pid = ProjectId::from_str(&id).map_err(|e| {
+                    McpError::internal_error(
+                        format!("source_projects entry must be a valid project id: {e}"),
+                        None,
+                    )
+                })?;
+                ids.push(pid);
+            }
+            Some(ids)
+        }
+        None => None,
+    };
+    if since_us.is_none()
+        && until_us.is_none()
+        && machine.is_none()
+        && harness.is_none()
+        && kinds.is_none()
+        && project_ids.is_none()
+    {
+        return Ok(None);
+    }
+    Ok(Some(GlobalPassageFilter {
+        since_us,
+        until_us,
+        machine,
+        harness,
+        project_ids,
+        kind: kinds,
+    }))
+}
+
 #[tool_router]
 impl SessionMunchServer {
     fn scope_resolver(&self) -> ScopeResolver<'_> {
@@ -872,8 +1024,12 @@ impl SessionMunchServer {
     }
 
     /// Handle passage-mode `memory_query`: calls `search_passages_hybrid`
-    /// and builds `PassageQueryHit` responses with optional parent
-    /// expansion and content budget enforcement.
+    /// for scoped reads, or `search_passages_hybrid_global` (cross-project)
+    /// when `global=true`, building `PassageQueryHit` responses with
+    /// optional parent expansion and content budget enforcement. Global
+    /// hits flow through the same `PassageQueryHit` schema, so their
+    /// `page_path`/`page_title` (and with `parent_expansion=document`,
+    /// `workspace_id`/`project_id`) always describe the real source page.
     #[allow(clippy::too_many_arguments)]
     async fn memory_query_passage(
         &self,
@@ -881,10 +1037,36 @@ impl SessionMunchServer {
         parts: &axum::http::request::Parts,
         args: &QueryArgs,
         limit: usize,
+        global: bool,
         explain: bool,
         parent_expansion: ParentExpansion,
         content_budget: usize,
     ) -> Result<CallToolResult, McpError> {
+        // Same invalid-combination guards as the page-mode global path: a
+        // cross-project search cannot be narrowed by an explicit scope, and
+        // passage rows carry no version history so `as_of` is meaningless.
+        if global
+            && (!args.scopes.is_empty()
+                || args
+                    .workspace
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || args
+                    .project
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()))
+        {
+            return Err(McpError::internal_error(
+                "global cannot be combined with workspace/project/scopes",
+                None,
+            ));
+        }
+        if global && args.as_of.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            return Err(McpError::internal_error(
+                "as_of cannot be combined with global or scopes",
+                None,
+            ));
+        }
         let resolved_scopes = if args.scopes.is_empty() {
             None
         } else {
@@ -898,7 +1080,36 @@ impl SessionMunchServer {
         };
         let _bump_actor = Self::bump_actor_from_parts(parts);
 
-        let passage_hits = if let Some(scopes) = &resolved_scopes {
+        let global_filter = if global {
+            let filter = global_passage_filter_from_args(args)?;
+            if filter.as_ref().is_some_and(|filter| filter.kind.is_some()) {
+                return Err(McpError::invalid_params(
+                    "kinds cannot be combined with global retrieval because session evidence has no equivalent event-kind mapping",
+                    None,
+                ));
+            }
+            filter
+        } else {
+            None
+        };
+        let passage_hits = if global {
+            // Cross-project (global) passage search reuses the store's
+            // hybrid lexical+dense RRF machinery with the caller-supplied
+            // hard filter (default = unrestricted). Ordering and the
+            // per-parent cap live in the store.
+            self.reader
+                .search_passages_hybrid_global(
+                    global_filter.clone().unwrap_or_default(),
+                    query.clone(),
+                    query_vec.as_deref().map(<[f32]>::to_vec),
+                    provider,
+                    model,
+                    dim,
+                    limit,
+                )
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        } else if let Some(scopes) = &resolved_scopes {
             let mut all_hits: Vec<sessionmunch_store::PassageHit> = Vec::new();
             for &(ws, proj) in scopes {
                 let hits = self
@@ -946,20 +1157,57 @@ impl SessionMunchServer {
             .map(|ph| self.build_passage_hit(ph, parent_expansion, content_budget))
             .collect();
 
+        let evidence_scopes = if global {
+            Vec::new()
+        } else if let Some(scopes) = &resolved_scopes {
+            scopes.clone()
+        } else {
+            let (ws, proj) = self
+                .effective_ids_for_read_args_with_actor(
+                    args.workspace.as_deref(),
+                    args.project.as_deref(),
+                    aps_actor,
+                )
+                .await?;
+            vec![(ws, proj)]
+        };
+        let session_evidence = self
+            .session_evidence_for_query(
+                parts,
+                &args.query,
+                &evidence_scopes,
+                global_filter.as_ref(),
+                None,
+                limit,
+            )
+            .await?;
+
         let response = MemoryQueryPassageResponse {
             hits,
+            session_evidence,
             global_hits: Vec::new(),
             global_scope_hits: Vec::new(),
             streams_active: explain.then(|| {
-                let mut streams = vec!["fts", "entity"];
-                if query_vec.is_some() {
-                    streams.push("vector");
-                    if self.reader.retrieval_tuning().abstract_vectors {
-                        streams.push("abstract");
+                if global {
+                    // The global passage path consults the lexical stream and,
+                    // when an embedder produced a query vector, the dense
+                    // stream; entity/graph/abstract stay out of this path.
+                    let mut streams = vec!["fts"];
+                    if query_vec.is_some() {
+                        streams.push("vector");
                     }
+                    streams
+                } else {
+                    let mut streams = vec!["fts", "entity"];
+                    if query_vec.is_some() {
+                        streams.push("vector");
+                        if self.reader.retrieval_tuning().abstract_vectors {
+                            streams.push("abstract");
+                        }
+                    }
+                    streams.push("graph");
+                    streams
                 }
-                streams.push("graph");
-                streams
             }),
         };
         ok_json(&response)
@@ -1027,6 +1275,21 @@ impl SessionMunchServer {
         project/scopes hits; it also returns `streams_active`. \
         Cross-project `global=true` search is FTS-only and therefore reports \
         `streams_active` without per-hit RRF details. \
+        With `unit=passage`, `global=true` runs the same cross-project \
+        search at passage granularity (hybrid FTS + dense when an embedder \
+        is configured); each hit identifies its source page, and \
+        `parent_expansion=document` adds the workspace + project id. \
+        On this global passage path you may further narrow eligibility with \
+        the optional hard filters `since` / `until` (ISO-8601 instants \
+        bounding page `updated_at`; `since` must not be later than `until`), \
+        `machine` / `harness` (array allowlists against `$.machine` and \
+        `$.agent` frontmatter), `kinds` (array allowlist from: rule, slot, \
+        session, decision, gotcha, concept, procedure, note, fact), and \
+        `source_projects` (array of project-id UUIDs; mutually exclusive \
+        with `project`/`workspace`/`scopes`). Each list arg is optional; \
+        omit (or pass null) to leave it unconstrained, and never pass an \
+        empty list — omission is the unconstrained form. Supplying any of \
+        these outside `global=true` + `unit=passage` is a caller error. \
         If compiled wiki search misses in default/project/`scopes` mode, \
         `raw_hits` contains bounded raw observation fallback matches; \
         `global=true` searches compiled wiki pages only and returns no raw \
@@ -1054,14 +1317,31 @@ impl SessionMunchServer {
         // behave as `global=true`. Precedence is strict: an explicit
         // `global` / `scopes` / `workspace` / `project` arg always wins, so
         // this only fires when the caller passed none of them.
+        // The cross-project hard-filter args only apply to the
+        // `global=true` + `unit=passage` path; reject them anywhere else
+        // rather than silently dropping them.
+        if passage_filter_args_present(&args)
+            && (unit != QueryUnit::Passage || !args.global.unwrap_or(false))
+        {
+            return Err(McpError::internal_error(
+                "since/until/machine/harness/kinds/source_projects require global=true with unit=passage",
+                None,
+            ));
+        }
         if unit == QueryUnit::Passage {
             let _ = include_expired;
+            // Explicit `limit=0` means "no hits" in passage mode: the store
+            // short-circuits on a zero limit. Every other value keeps the
+            // documented 1..=100 clamp, so existing scoped passage calls are
+            // unchanged; page-mode `limit` handling is untouched below.
+            let passage_limit = if args.limit == Some(0) { 0 } else { limit };
             return self
                 .memory_query_passage(
                     &aps_actor,
                     &parts,
                     &args,
-                    limit,
+                    passage_limit,
+                    args.global.unwrap_or(false),
                     explain,
                     parent_expansion,
                     content_budget,
@@ -1094,6 +1374,12 @@ impl SessionMunchServer {
                     None,
                 ));
             }
+            if global_passage_filter_from_args(&args)?.is_some() {
+                return Err(McpError::invalid_params(
+                    "global hard filters require granularity='passage' so every returned stream can enforce them",
+                    None,
+                ));
+            }
             let global_hits = self
                 .reader
                 .search_pages_with_meta(
@@ -1103,11 +1389,15 @@ impl SessionMunchServer {
                 )
                 .await
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let session_evidence = self
+                .session_evidence_for_query(&parts, &args.query, &[], None, None, limit)
+                .await?;
             return ok_json(&MemoryQueryResponse {
                 hits: Vec::new(),
                 raw_hits: Vec::new(),
                 global_hits,
                 global_scope_hits: Vec::new(),
+                session_evidence,
                 streams_active: explain.then(|| vec!["fts"]),
             });
         }
@@ -1161,6 +1451,16 @@ impl SessionMunchServer {
                 )
                 .await
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let session_evidence = self
+                .session_evidence_for_query(
+                    &parts,
+                    &args.query,
+                    &[(ws, proj)],
+                    None,
+                    Some(instant.as_microsecond()),
+                    limit,
+                )
+                .await?;
             return ok_json(&MemoryQueryResponse {
                 hits: fused
                     .into_iter()
@@ -1172,6 +1472,7 @@ impl SessionMunchServer {
                 raw_hits: Vec::new(),
                 global_hits: Vec::new(),
                 global_scope_hits: Vec::new(),
+                session_evidence,
                 streams_active: explain.then(|| vec!["entity", "fts"]),
             });
         }
@@ -1364,11 +1665,27 @@ impl SessionMunchServer {
                 score_details: score_details.filter(|_| explain),
             })
             .collect();
+        let evidence_scopes = if let Some(scopes) = &resolved_scopes {
+            scopes.clone()
+        } else {
+            let (ws, proj) = self
+                .effective_ids_for_read_args_with_actor(
+                    args.workspace.as_deref(),
+                    args.project.as_deref(),
+                    &aps_actor,
+                )
+                .await?;
+            vec![(ws, proj)]
+        };
+        let session_evidence = self
+            .session_evidence_for_query(&parts, &args.query, &evidence_scopes, None, None, limit)
+            .await?;
         let response = MemoryQueryResponse {
             hits,
             raw_hits,
             global_hits: Vec::new(),
             global_scope_hits,
+            session_evidence,
             streams_active,
         };
         ok_json(&response)
@@ -2632,6 +2949,7 @@ impl SessionMunchServer {
                 .unwrap_or(SEARCH_EVENTS_DEFAULT_LIMIT)
                 .clamp(1, SEARCH_EVENTS_MAX_LIMIT),
             scope,
+            project: None,
             machine: args.machine.filter(|value| !value.trim().is_empty()),
             harness: args.harness.filter(|value| !value.trim().is_empty()),
             since_micros,
@@ -2649,6 +2967,111 @@ impl SessionMunchServer {
                 cap_text_with_marker(&hit.content, SEARCH_EVENTS_CONTENT_CHARS, "content");
         }
         ok_json(&serde_json::json!({ "hits": hits }))
+    }
+
+    /// Bounded session-event evidence for a `memory_query` /
+    /// `memory_query_passage` response: at most `SESSION_EVIDENCE_MAX_HITS`
+    /// rows matching `query`, deduplicated by parent session (best-ranked
+    /// hit per session, `SESSION_EVIDENCE_FETCH_LIMIT` candidates per
+    /// scope), owner-filtered so forbidden sources are excluded, with
+    /// each row's content capped at `SESSION_EVIDENCE_CONTENT_CHARS`.
+    /// Additive: empty when `limit == 0`, when no scope matches, or when
+    /// the actor has no visible source sessions.
+    async fn session_evidence_for_query(
+        &self,
+        parts: &axum::http::request::Parts,
+        query: &str,
+        scopes: &[(WorkspaceId, ProjectId)],
+        global_filter: Option<&GlobalPassageFilter>,
+        until_micros: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<sessionmunch_core::SessionEventHit>, McpError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let owner = sessionmunch_core::OwnerFilter::for_actor_context(
+            &crate::actor::actor_from_parts(parts),
+        );
+        let mut best_by_session: HashMap<
+            sessionmunch_core::SessionId,
+            sessionmunch_core::SessionEventHit,
+        > = HashMap::new();
+        let scope_rounds: Vec<Option<(WorkspaceId, ProjectId)>> = if scopes.is_empty() {
+            vec![None]
+        } else {
+            scopes.iter().copied().map(Some).collect()
+        };
+        let project_rounds: Vec<Option<ProjectId>> = global_filter
+            .and_then(|filter| filter.project_ids.clone())
+            .map(|values| values.into_iter().map(Some).collect())
+            .unwrap_or_else(|| vec![None]);
+        let machine_rounds: Vec<Option<String>> = global_filter
+            .and_then(|filter| filter.machine.clone())
+            .map(|values| values.into_iter().map(Some).collect())
+            .unwrap_or_else(|| vec![None]);
+        let harness_rounds: Vec<Option<String>> = global_filter
+            .and_then(|filter| filter.harness.clone())
+            .map(|values| values.into_iter().map(Some).collect())
+            .unwrap_or_else(|| vec![None]);
+        let rounds =
+            scope_rounds.len() * project_rounds.len() * machine_rounds.len() * harness_rounds.len();
+        if rounds > 256 {
+            return Err(McpError::invalid_params(
+                "global filter combination expands to more than 256 session-evidence searches",
+                None,
+            ));
+        }
+        for scope in scope_rounds {
+            for project in &project_rounds {
+                for machine in &machine_rounds {
+                    for harness in &harness_rounds {
+                        let search = sessionmunch_core::SessionEventSearch {
+                            query: query.to_string(),
+                            limit: SESSION_EVIDENCE_FETCH_LIMIT,
+                            scope,
+                            project: *project,
+                            machine: machine.clone(),
+                            harness: harness.clone(),
+                            since_micros: global_filter.and_then(|filter| filter.since_us),
+                            until_micros: global_filter
+                                .and_then(|filter| filter.until_us)
+                                .or(until_micros),
+                            newest_first: false,
+                            owner: Some(owner.clone()),
+                        };
+                        let hits = self
+                            .reader
+                            .search_session_events_filtered(search)
+                            .await
+                            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                        for hit in hits {
+                            match best_by_session.entry(hit.session_id) {
+                                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                                    if hit.rank < slot.get().rank {
+                                        slot.insert(hit);
+                                    }
+                                }
+                                std::collections::hash_map::Entry::Vacant(slot) => {
+                                    slot.insert(hit);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut evidence: Vec<_> = best_by_session.into_values().collect();
+        evidence.sort_by(|a, b| {
+            a.rank
+                .partial_cmp(&b.rank)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        evidence.truncate(SESSION_EVIDENCE_MAX_HITS);
+        for hit in &mut evidence {
+            hit.content =
+                cap_text_with_marker(&hit.content, SESSION_EVIDENCE_CONTENT_CHARS, "content");
+        }
+        Ok(evidence)
     }
 
     /// Delete a single wiki page by exact path.
@@ -3354,14 +3777,14 @@ fn hex_to_sha256(hex: &str) -> Result<[u8; 32], String> {
 
 #[tool_handler]
 impl ServerHandler for SessionMunchServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         // `Implementation::from_build_env()` reads CARGO_PKG_NAME/VERSION
         // from *rmcp's* compilation unit, not ours. Patch the fields
         // post-construction so the wire protocol surfaces "sessionmunch".
         let mut implementation = Implementation::from_build_env();
         implementation.name = "sessionmunch".into();
         implementation.version = env!("CARGO_PKG_VERSION").into();
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(implementation)
             .with_protocol_version(ProtocolVersion::V_2024_11_05)
             .with_instructions(MEMORY_INSTRUCTIONS.to_string())
@@ -3375,7 +3798,7 @@ impl ServerHandler for SessionMunchServer {
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<RoleServer>,
-    ) -> Result<rmcp::model::CallToolResult, McpError> {
+    ) -> Result<rmcp::model::CallToolResponse, McpError> {
         self.record_client_activity(&request.name, &context);
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         self.tool_router.call(tcc).await
@@ -3559,10 +3982,23 @@ fn named_scope_args_present(workspace: Option<&str>, project: Option<&str>) -> b
     workspace.is_some_and(|s| !s.trim().is_empty()) || project.is_some_and(|s| !s.trim().is_empty())
 }
 
+/// True when the caller supplied any of the cross-project hard-filter args
+/// (`since` / `until` / `machine` / `harness` / `kinds` / `source_projects`).
+/// These only apply to the `global=true` + `unit=passage` path; passing them
+/// anywhere else is rejected by the caller.
+fn passage_filter_args_present(args: &QueryArgs) -> bool {
+    args.since.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || args.until.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || args.machine.as_ref().is_some_and(|v| !v.is_empty())
+        || args.harness.as_ref().is_some_and(|v| !v.is_empty())
+        || args.kinds.as_ref().is_some_and(|v| !v.is_empty())
+        || args.source_projects.as_ref().is_some_and(|v| !v.is_empty())
+}
+
 fn ok_json<T: Serialize>(value: &T) -> Result<CallToolResult, McpError> {
     let s = serde_json::to_string_pretty(value)
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    Ok(CallToolResult::success(vec![Content::text(s)]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(s)]))
 }
 
 fn checkpoint_or_mcp(wiki: &Wiki, message: impl AsRef<str>) -> Result<Option<String>, McpError> {
