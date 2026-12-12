@@ -84,7 +84,7 @@ pub enum Command {
     /// database, so every write blocks until it finishes and it needs free
     /// disk space of roughly the database's own size.
     Compact(CompactArgs),
-    /// Snapshot wiki/, db/, and config.toml into a gzipped tarball.
+    /// Snapshot wiki/, db/, artifacts/ and config.toml into a gzipped tarball.
     Backup(BackupArgs),
     /// Export one project's wiki as an OKF v0.2 bundle tarball.
     ExportOkf(ExportOkfArgs),
@@ -232,6 +232,10 @@ pub enum Command {
     /// Import native harness history into the session event ledger.
     #[command(subcommand)]
     Import(ImportCommand),
+    /// Native-messaging host for user-enrolled web chat observation
+    /// (MUNCH-022 prototype): sanitizes and durably stores visible turns.
+    #[command(subcommand)]
+    CaptureHost(CaptureHostCommand),
     /// Search preserved session events (commands, prompts, tool output)
     /// across every project, machine, and harness.
     #[command(name = "search-events")]
@@ -269,12 +273,126 @@ pub enum ImportCommand {
     /// sanitized, queued in a crash-safe local spool, and delivered to the hub
     /// idempotently; unsupported or unreadable stores are reported by name.
     Sessions(ImportSessionsArgs),
+    /// Import selected ChatGPT or Claude account conversation JSON exports,
+    /// or live finalized visible turns observed by a cooperative collector.
+    /// The desktop and web chat surfaces share account-level conversation IDs.
+    Chats(ImportChatsArgs),
+}
+
+/// Hosted chat input kind: historical account export or live observation.
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+pub enum ChatInputFormat {
+    /// Provider account export conversation JSON (historical, not live).
+    #[default]
+    Export,
+    /// `sessionmunch.observed-visible-turn.v1` NDJSON from a user-enrolled
+    /// live collector; same identity as the export, finalized turns only.
+    Observed,
+}
+
+/// `capture-host` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum CaptureHostCommand {
+    /// Speak Chrome native messaging on stdin/stdout (launched by the browser).
+    Serve(CaptureHostServeArgs),
+    /// Allow one (provider, conversation UUID) to be captured.
+    Enroll(CaptureHostEnrollArgs),
+    /// Report-only one-to-one comparison of provisional observations with an
+    /// explicit export. Never promotes anything.
+    Reconcile(CaptureHostReconcileArgs),
+}
+
+/// Arguments for `capture-host serve`.
+#[derive(Debug, Args)]
+pub struct CaptureHostServeArgs {
+    /// Byte cap per lane file, in MiB; beyond it writes are refused (backpressure).
+    #[arg(long, default_value_t = 64)]
+    pub lane_cap_mib: u64,
+    /// Extension origin passed by the browser (accepted, not trusted).
+    #[arg(hide = true)]
+    pub origin: Option<String>,
+    /// Window handle passed by the browser on some platforms (ignored).
+    #[arg(long, hide = true)]
+    pub parent_window: Option<String>,
+}
+
+/// Arguments for `capture-host enroll`.
+#[derive(Debug, Args)]
+pub struct CaptureHostEnrollArgs {
+    #[arg(long, value_enum)]
+    pub provider: ChatExportProvider,
+    /// Native conversation UUID from the page URL.
+    #[arg(long)]
+    pub conversation: String,
+    /// Explicitly allow quarantined provisional capture for this conversation.
+    #[arg(long, default_value_t = false)]
+    pub provisional: bool,
+}
+
+/// Arguments for `capture-host reconcile`.
+#[derive(Debug, Args)]
+pub struct CaptureHostReconcileArgs {
+    #[arg(long, value_enum)]
+    pub provider: ChatExportProvider,
+    /// Stable non-secret account label used for the export.
+    #[arg(long)]
+    pub account: String,
+    /// Provisional lane NDJSON file.
+    #[arg(long)]
+    pub provisional: PathBuf,
+    /// Extracted export conversation JSON.
+    #[arg(long)]
+    pub export: PathBuf,
+}
+
+/// Hosted conversation JSON export provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ChatExportProvider {
+    #[value(name = "chatgpt")]
+    ChatGpt,
+    Claude,
+}
+
+#[derive(Debug, Args)]
+pub struct ImportChatsArgs {
+    #[arg(long, value_enum)]
+    pub provider: ChatExportProvider,
+    /// Stable non-secret account label, reused across desktop and web exports.
+    #[arg(long)]
+    pub account: String,
+    /// Input kind: `export` (account export JSON) or `observed` (live NDJSON).
+    #[arg(long, value_enum, default_value_t = ChatInputFormat::Export)]
+    pub format: ChatInputFormat,
+    /// Explicit destination workspace; do not mix private account history with shared projects.
+    #[arg(long)]
+    pub workspace: String,
+    /// Explicit destination project.
+    #[arg(long)]
+    pub project: String,
+    /// Strict window on each message's original timestamp: `30m`, `12h`,
+    /// `7d`, `5w`, or `all`. Messages before the fixed invocation cutoff, or
+    /// without a usable timestamp, are counted and withheld. Default: every
+    /// message in the selected files.
+    #[arg(long)]
+    pub since: Option<String>,
+    /// Count selected visible conversations without sending or writing import state.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Emit a JSON report without conversation bodies.
+    #[arg(long)]
+    pub json: bool,
+    /// Extracted conversation JSON file(s), not the entire personal data archive.
+    #[arg(required = true, num_args = 1..)]
+    pub files: Vec<PathBuf>,
 }
 
 /// Arguments for `import sessions`.
 #[derive(Debug, Args)]
 pub struct ImportSessionsArgs {
-    /// How far back to look: `30m`, `12h`, `7d`, `2w`, or `all`.
+    /// How far back to look: `30m`, `12h`, `7d`, `2w`, or `all`. Bounded
+    /// windows are strict per event: only events whose original source
+    /// timestamp is at or after the fixed invocation cutoff are imported;
+    /// older or untimestamped events are counted and withheld.
     #[arg(long, default_value = "7d")]
     pub since: String,
     /// Only import this harness's store: `hermes`, or any `run` harness name
@@ -289,7 +407,8 @@ pub struct ImportSessionsArgs {
     pub hermes_home: Option<PathBuf>,
     /// Import from the blobs `snapshot-harness-history` preserved instead of
     /// the live stores (defaults to `<data_dir>/snapshots`). `--since` then
-    /// counts from when each blob was first preserved; Hermes is skipped.
+    /// selects blobs by when each was first preserved, and still filters
+    /// each event by its original timestamp; Hermes is skipped.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["home", "hermes_home"])]
     pub from_snapshots: Option<Option<PathBuf>>,
     /// Count what would be imported without queueing or sending anything.
