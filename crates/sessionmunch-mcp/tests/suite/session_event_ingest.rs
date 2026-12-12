@@ -155,3 +155,29 @@ async fn zero_config_loopback_allows_batches_without_a_token() {
     let resp = post(&router, None, &valid_body(&SessionId::new().to_string())).await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 }
+
+/// Capture-only release: replay must not be exposed even on a no-auth hub.
+#[tokio::test]
+async fn visible_turn_replay_is_not_mounted() {
+    let tmp = TempDir::new().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let id = SessionId::new().to_string();
+    for token in [None, Some("secret")] {
+        let router = make_router(&store, token);
+        assert_eq!(
+            post(&router, token, &valid_body(&id)).await.status(),
+            StatusCode::ACCEPTED
+        );
+        let mut req = Request::builder().method("GET").uri(format!(
+            "/session-events/{id}/visible-turns?workspace=acme&project=app"
+        ));
+        if let Some(token) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let resp = router
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+}

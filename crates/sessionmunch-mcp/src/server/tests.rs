@@ -444,6 +444,12 @@ async fn multi_scope_query_invokes_the_reranker_once_after_fusion() {
                     unit: None,
                     parent_expansion: None,
                     content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
                 }),
                 test_optional_parts(),
             )
@@ -478,6 +484,12 @@ async fn global_query_does_not_invoke_the_project_reranker() {
                     unit: None,
                     parent_expansion: None,
                     content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
                 }),
                 test_optional_parts(),
             )
@@ -2112,6 +2124,12 @@ async fn memory_query_as_of_travels_the_entity_timeline() {
         unit: None,
         parent_expansion: None,
         content_budget: None,
+        since: None,
+        until: None,
+        machine: None,
+        harness: None,
+        kinds: None,
+        source_projects: None,
     };
 
     // Historical instant → the superseded version answers.
@@ -2153,6 +2171,12 @@ async fn memory_query_as_of_travels_the_entity_timeline() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2225,6 +2249,12 @@ async fn memory_query_returns_hits_via_tool_method() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2253,6 +2283,12 @@ async fn memory_query_returns_hits_via_tool_method() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2300,6 +2336,12 @@ async fn memory_query_passage_unit_returns_passage_hits() {
                 unit: Some(QueryUnit::Passage),
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2339,6 +2381,12 @@ async fn memory_query_passage_unit_with_document_parent_expansion() {
                 unit: Some(QueryUnit::Passage),
                 parent_expansion: Some(ParentExpansion::Document),
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2376,6 +2424,12 @@ async fn memory_query_passage_unit_respects_content_budget() {
                 unit: Some(QueryUnit::Passage),
                 parent_expansion: None,
                 content_budget: Some(5),
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2459,6 +2513,12 @@ async fn query_without_embedder_runs_entity_and_graph_streams() {
                     unit: None,
                     parent_expansion: None,
                     content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -2549,6 +2609,12 @@ async fn default_query_unions_global_scope_and_explicit_scope_skips_it() {
         unit: None,
         parent_expansion: None,
         content_budget: None,
+        since: None,
+        until: None,
+        machine: None,
+        harness: None,
+        kinds: None,
+        source_projects: None,
     };
 
     let result = server
@@ -2628,6 +2694,12 @@ async fn default_query_without_global_scope_is_unchanged() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2759,6 +2831,12 @@ async fn memory_query_returns_raw_hits_when_pages_miss() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -2841,6 +2919,12 @@ async fn memory_query_returns_raw_hits_via_explicit_scopes() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             test_optional_parts(),
         )
@@ -2939,6 +3023,12 @@ async fn memory_query_scoped_raw_hits_respect_limit_and_rank_order() {
                     unit: None,
                     parent_expansion: None,
                     content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
                 }),
                 test_optional_parts(),
             )
@@ -3008,6 +3098,12 @@ async fn memory_query_scoped_raw_hits_deduplicate_duplicate_scopes() {
                     unit: None,
                     parent_expansion: None,
                     content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
                 }),
                 test_optional_parts(),
             )
@@ -3053,6 +3149,12 @@ async fn memory_query_missing_scope_fails_closed_without_default_raw_fallback() 
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             test_optional_parts(),
         )
@@ -3131,6 +3233,12 @@ async fn memory_query_page_hits_suppress_scoped_raw_fallback() {
                     unit: None,
                     parent_expansion: None,
                     content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
                 }),
                 test_optional_parts(),
             )
@@ -3200,6 +3308,12 @@ async fn memory_query_can_target_explicit_workspace_project() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -4246,6 +4360,12 @@ async fn memory_query_can_search_multiple_scopes() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -4358,6 +4478,12 @@ async fn memory_query_global_searches_all_projects() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -4408,6 +4534,12 @@ async fn memory_query_global_searches_all_projects() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -4491,6 +4623,12 @@ async fn memory_query_default_global_marker_broadens_unscoped_query() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -4526,6 +4664,12 @@ async fn memory_query_default_global_marker_broadens_unscoped_query() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -4565,6 +4709,12 @@ async fn memory_query_global_rejects_explicit_scope() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -7433,6 +7583,12 @@ async fn memory_query_clamps_outlandish_limit() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -7470,6 +7626,12 @@ async fn memory_query_malformed_fts5_returns_error() {
                 unit: None,
                 parent_expansion: None,
                 content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
             }),
             OptionalParts(test_parts_default()),
         )
@@ -7685,3 +7847,974 @@ async fn client_activity_flushes_without_a_later_tool_call() {
     assert!(locked.pending.is_empty());
     assert!(!locked.flush_scheduled);
 }
+
+/// B1: `memory_query(global=true, unit="passage")` calls the store's
+/// cross-project hybrid passage search and returns hits from every project,
+/// each attributed to its real source page (page_path + document parent
+/// workspace/project ids), not the caller's default project.
+#[tokio::test]
+async fn memory_query_global_passage_searches_all_projects() {
+    let (_tmp, store, server, ws, _pj) = setup_server().await;
+    let infra = store
+        .writer
+        .get_or_create_project(ws, "infra", None)
+        .await
+        .unwrap();
+    let ops_ws = store.writer.get_or_create_workspace("ops").await.unwrap();
+    let ops = store
+        .writer
+        .get_or_create_project(ops_ws, "runbooks", None)
+        .await
+        .unwrap();
+    // One distinctive token that appears ONLY in non-default projects, so a
+    // hit can only come from the cross-project search.
+    for (w, p, path, title, body) in [
+        (
+            ws,
+            infra,
+            "cluster.md",
+            "Cluster",
+            "globtok42 lives in the infra debug logs.",
+        ),
+        (
+            ops_ws,
+            ops,
+            "deploy.md",
+            "Deploy",
+            "globtok42 rotates in the ops runbooks.",
+        ),
+    ] {
+        store
+            .writer
+            .upsert_page(NewPage {
+                workspace_id: w,
+                project_id: p,
+                path: PagePath::new(path).unwrap(),
+                title: title.into(),
+                body: body.into(),
+                tier: Tier::Semantic,
+                frontmatter_json: serde_json::json!({}),
+                pinned: false,
+                links: Vec::new(),
+                author_id: None,
+                expires_at: None,
+                entities: Vec::new(),
+                evidence: Vec::new(),
+            })
+            .await
+            .unwrap();
+    }
+
+    let result = server
+        .memory_query(
+            Parameters(QueryArgs {
+                query: "globtok42".into(),
+                limit: Some(10),
+                project: None,
+                scopes: Vec::new(),
+                workspace: None,
+                global: Some(true),
+                include_expired: None,
+                explain: Some(true),
+                as_of: None,
+                unit: Some(QueryUnit::Passage),
+                parent_expansion: Some(ParentExpansion::Document),
+                content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
+            }),
+            OptionalParts(test_parts_default()),
+        )
+        .await
+        .unwrap();
+    let text = result.content.first().and_then(|c| c.as_text()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+    let hits = value["hits"].as_array().expect("hits array");
+    assert!(!hits.is_empty(), "expected cross-project passage hits");
+    let mut by_path: std::collections::BTreeMap<String, (String, String)> =
+        std::collections::BTreeMap::new();
+    for hit in hits {
+        let path = hit["page_path"].as_str().expect("page_path").to_string();
+        let parent = hit["parent"].as_object().expect("document parent");
+        let ws_id = parent["workspace_id"].as_str().expect("ws id").to_string();
+        let project_id = parent["project_id"]
+            .as_str()
+            .expect("project id")
+            .to_string();
+        assert!(
+            !ws_id.is_empty() && !project_id.is_empty(),
+            "attribution ids must be real"
+        );
+        by_path.insert(path, (ws_id, project_id));
+    }
+    assert!(
+        by_path.contains_key("cluster.md"),
+        "expected the infra-project passage, got {by_path:?}"
+    );
+    assert!(
+        by_path.contains_key("deploy.md"),
+        "expected the ops-project passage, got {by_path:?}"
+    );
+    let (cluster_ws, cluster_proj) = &by_path["cluster.md"];
+    let (deploy_ws, deploy_proj) = &by_path["deploy.md"];
+    assert_ne!(
+        cluster_ws, deploy_ws,
+        "workspace attribution must reflect the real sources"
+    );
+    assert_ne!(
+        cluster_proj, deploy_proj,
+        "project attribution must reflect the real sources"
+    );
+    // The passage path reports the streams it actually consulted: FTS here
+    // (no embedder configured in these tests), never entity/graph.
+    assert_eq!(value["streams_active"], serde_json::json!(["fts"]));
+    // Existing schema shape is preserved: passage hits live in `hits`; the
+    // page-level containers stay empty/absent.
+    assert!(value.get("global_hits").is_none());
+    assert!(value.get("global_scope_hits").is_none());
+}
+
+/// B1: an explicit `limit=0` in passage mode returns an empty result — the
+/// store short-circuits on a zero limit — rather than the clamped single hit.
+#[tokio::test]
+async fn memory_query_passage_limit_zero_is_empty() {
+    let (_tmp, _store, server, _ws, _pj) = setup_server().await;
+    for global in [Some(true), None] {
+        let result = server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "karpathy".into(),
+                    limit: Some(0),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global,
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: Some(QueryUnit::Passage),
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
+                }),
+                OptionalParts(test_parts_default()),
+            )
+            .await
+            .unwrap();
+        let text = result.content.first().and_then(|c| c.as_text()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+        assert_eq!(
+            value["hits"],
+            serde_json::json!([]),
+            "limit=0 must return no hits (global={global:?})"
+        );
+    }
+}
+
+/// B1 regression: the scoped passage path still searches only the default
+/// project when `global` is not set, and the page-mode scoped search keeps
+/// working — the new cross-project path must not leak or change either.
+#[tokio::test]
+async fn memory_query_scoped_searches_stay_isolated() {
+    let (_tmp, store, server, ws, _pj) = setup_server().await;
+    let infra = store
+        .writer
+        .get_or_create_project(ws, "infra", None)
+        .await
+        .unwrap();
+    store
+        .writer
+        .upsert_page(NewPage {
+            workspace_id: ws,
+            project_id: infra,
+            path: PagePath::new("cluster.md").unwrap(),
+            title: "Cluster".into(),
+            body: "globtok42 lives in the infra debug logs.".into(),
+            tier: Tier::Semantic,
+            frontmatter_json: serde_json::json!({}),
+            pinned: false,
+            links: Vec::new(),
+            author_id: None,
+            expires_at: None,
+            entities: Vec::new(),
+            evidence: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    // Scoped (default project) passage query for a token that only exists in
+    // another project: no hits, proving scoped behavior is unchanged.
+    let scoped = server
+        .memory_query(
+            Parameters(QueryArgs {
+                query: "globtok42".into(),
+                limit: Some(5),
+                project: None,
+                scopes: Vec::new(),
+                workspace: None,
+                global: None,
+                include_expired: None,
+                explain: None,
+                as_of: None,
+                unit: Some(QueryUnit::Passage),
+                parent_expansion: None,
+                content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
+            }),
+            OptionalParts(test_parts_default()),
+        )
+        .await
+        .unwrap();
+    let text = scoped.content.first().and_then(|c| c.as_text()).unwrap();
+    let scoped_value: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+    assert_eq!(
+        scoped_value["hits"],
+        serde_json::json!([]),
+        "scoped passage search must stay inside the default project"
+    );
+
+    // The default project's own passage still resolves scoped.
+    let scoped_own = server
+        .memory_query(
+            Parameters(QueryArgs {
+                query: "karpathy".into(),
+                limit: Some(5),
+                project: None,
+                scopes: Vec::new(),
+                workspace: None,
+                global: None,
+                include_expired: None,
+                explain: None,
+                as_of: None,
+                unit: Some(QueryUnit::Passage),
+                parent_expansion: None,
+                content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
+            }),
+            OptionalParts(test_parts_default()),
+        )
+        .await
+        .unwrap();
+    let text = scoped_own
+        .content
+        .first()
+        .and_then(|c| c.as_text())
+        .unwrap();
+    let own_value: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+    let hits = own_value["hits"].as_array().expect("hits array");
+    assert!(
+        !hits.is_empty(),
+        "default-project passage query must still hit"
+    );
+    assert_eq!(hits[0]["page_path"], "foo.md");
+
+    // Page mode with the same scoped args still resolves a page-level hit.
+    let page = server
+        .memory_query(
+            Parameters(QueryArgs {
+                query: "karpathy".into(),
+                limit: Some(5),
+                project: None,
+                scopes: Vec::new(),
+                workspace: None,
+                global: None,
+                include_expired: None,
+                explain: None,
+                as_of: None,
+                unit: None,
+                parent_expansion: None,
+                content_budget: None,
+                since: None,
+                until: None,
+                machine: None,
+                harness: None,
+                kinds: None,
+                source_projects: None,
+            }),
+            OptionalParts(test_parts_default()),
+        )
+        .await
+        .unwrap();
+    let text = page.content.first().and_then(|c| c.as_text()).unwrap();
+    let page_value: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+    let hits = page_value["hits"].as_array().expect("hits array");
+    assert!(!hits.is_empty(), "page-mode scoped search must still hit");
+    assert_eq!(hits[0]["path"], "foo.md");
+}
+
+/// B1: the cross-project passage path rejects the same explicit-scope and
+/// `as_of` combinations the page-mode global path rejects.
+#[tokio::test]
+async fn memory_query_global_passage_rejects_explicit_scope_and_as_of() {
+    let (_tmp, _store, server, _ws, _pj) = setup_server().await;
+    let call = |args: QueryArgs| async {
+        server
+            .memory_query(Parameters(args), OptionalParts(test_parts_default()))
+            .await
+    };
+    let base = || QueryArgs {
+        query: "karpathy".into(),
+        limit: Some(5),
+        project: None,
+        scopes: Vec::new(),
+        workspace: None,
+        global: Some(true),
+        include_expired: None,
+        explain: None,
+        as_of: None,
+        unit: Some(QueryUnit::Passage),
+        parent_expansion: None,
+        content_budget: None,
+        since: None,
+        until: None,
+        machine: None,
+        harness: None,
+        kinds: None,
+        source_projects: None,
+    };
+    for (label, mutate) in [
+        (
+            "workspace",
+            Box::new(|mut a: QueryArgs| {
+                a.workspace = Some("default".into());
+                a
+            }) as Box<dyn Fn(QueryArgs) -> QueryArgs>,
+        ),
+        (
+            "project",
+            Box::new(|mut a: QueryArgs| {
+                a.project = Some("scratch".into());
+                a
+            }) as Box<dyn Fn(QueryArgs) -> QueryArgs>,
+        ),
+        (
+            "scopes",
+            Box::new(|mut a: QueryArgs| {
+                a.scopes = vec![MemoryScopeArg {
+                    workspace: "default".into(),
+                    project: "scratch".into(),
+                }];
+                a
+            }) as Box<dyn Fn(QueryArgs) -> QueryArgs>,
+        ),
+        (
+            "as_of",
+            Box::new(|mut a: QueryArgs| {
+                a.as_of = Some("2026-01-01T00:00:00Z".into());
+                a
+            }) as Box<dyn Fn(QueryArgs) -> QueryArgs>,
+        ),
+    ] {
+        let err = match call(mutate(base())).await {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("{label} must fail closed"),
+        };
+        assert!(
+            if label == "as_of" {
+                err.contains("as_of cannot be combined")
+            } else {
+                err.contains("global cannot be combined")
+            },
+            "{label} error: {err}"
+        );
+    }
+}
+
+/// B1: the new global passage path keeps the existing actor/authorization
+/// boundary — both an anonymous stdio caller and an authenticated HTTP
+/// caller get the same cross-project results.
+#[tokio::test]
+async fn memory_query_global_passage_preserves_actor_boundary() {
+    let (_tmp, _store, server, _ws, _pj) = setup_server().await;
+    let authenticated_parts = {
+        let mut parts = test_parts_default();
+        parts.extensions.insert(AuthLevel::User);
+        parts.extensions.insert(sessionmunch_core::UserId::new());
+        parts.extensions.insert(sessionmunch_core::ActorContext {
+            user: Some("alice".into()),
+            name: Some("Alice Smith".into()),
+            email: Some("alice@example.com".into()),
+            ..ActorContext::default()
+        });
+        parts
+    };
+    for (label, parts) in [
+        ("anonymous", test_parts_default()),
+        ("authenticated", authenticated_parts),
+    ] {
+        let result = match server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "karpathy".into(),
+                    limit: Some(5),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global: Some(true),
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: Some(QueryUnit::Passage),
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
+                }),
+                OptionalParts(parts),
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => panic!("{label} call must succeed: {e}"),
+        };
+        let text = result.content.first().and_then(|c| c.as_text()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+        let hits = value["hits"].as_array().expect("hits array");
+        assert!(!hits.is_empty(), "{label} caller must get passage hits");
+    }
+}
+// ---- Session-evidence field tests (global retrieval feature) ----
+//
+// Cover the additive `session_evidence` field on `memory_query` /
+// `memory_query_passage`: (1) a documented query returns both wiki hits
+// and session evidence in the new field; (2) forbidden (owned) sources are
+// excluded for an anonymous caller; (3) `limit=0` returns empty results
+// without error; (4) the response shape is backward-compatible — when the
+// evidence list is empty the field is skipped entirely, so existing callers
+// see byte-identical JSON.
+async fn seed_session_with_event(
+    store: &Store,
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    owner: Option<&str>,
+    event_id: &str,
+    content: &str,
+) -> SessionId {
+    let session_id = SessionId::new();
+    store
+        .writer
+        .begin_session(NewSession {
+            id: session_id,
+            workspace_id,
+            project_id,
+            agent_kind: AgentKind::OpenCode,
+            cwd: None,
+            actor_user: owner.map(str::to_string),
+        })
+        .await
+        .unwrap();
+    let appended = store
+        .writer
+        .append_session_events(
+            session_id,
+            vec![sessionmunch_core::NewSessionEvent {
+                event_id: event_id.to_string(),
+                kind: sessionmunch_core::WorkstreamEventKind::Message,
+                role: Some("user".into()),
+                content: content.to_string(),
+                occurred_at: None,
+                source: sessionmunch_core::SessionSource::Hook,
+                metadata: serde_json::json!({}),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(appended, 1, "seed session event must be inserted");
+    session_id
+}
+
+#[tokio::test]
+async fn memory_query_returns_both_wiki_hits_and_session_evidence() {
+    // The `session_evidence` field must be populated alongside the normal
+    // wiki `hits` for one query: setup_server already writes a page whose
+    // body mentions "Karpathy"; seed a shared session event that also
+    // contains "karpathy" so both retrieval surfaces hit.
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let shared_session =
+        seed_session_with_event(&store, ws, proj, None, "evt:1", "standup notes on Karpathy").await;
+    let value = call_tool_json(
+        server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "karpathy".into(),
+                    limit: Some(5),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global: None,
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: None,
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
+                }),
+                OptionalParts(test_parts_default()),
+            )
+            .await
+            .unwrap(),
+    );
+    // (1) wiki hits still present.
+    let hits = value["hits"].as_array().expect("hits array");
+    assert!(
+        hits.iter()
+            .any(|h| h.get("path").and_then(|p| p.as_str()) == Some("foo.md")),
+        "expected foo.md wiki hit; got {value}"
+    );
+    // (1) the additive field carries the session evidence.
+    let evidence = value
+        .get("session_evidence")
+        .expect("session_evidence must be present")
+        .as_array()
+        .expect("session_evidence array");
+    assert_eq!(evidence.len(), 1, "expected one evidence row; got {value}");
+    let row = &evidence[0];
+    assert_eq!(
+        row.get("event_id").and_then(|v| v.as_str()),
+        Some("evt:1"),
+        "unexpected evidence row: {row}"
+    );
+    assert_eq!(
+        row.get("session_id").and_then(|v| v.as_str()),
+        Some(shared_session.to_string().as_str()),
+        "evidence must carry the seeded session id: {row}"
+    );
+}
+
+#[tokio::test]
+async fn session_evidence_excludes_forbidden_owned_sources_for_anonymous_caller() {
+    // An anonymous caller (Unattributed owner filter) must see only shared
+    // sessions (actor_user IS NULL). Seed a shared session AND an owned
+    // session, both containing the query term, and require the evidence to
+    // contain only the shared one.
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let shared =
+        seed_session_with_event(&store, ws, proj, None, "evt:shared", "Karpathy shared note").await;
+    let owned = seed_session_with_event(
+        &store,
+        ws,
+        proj,
+        Some("user:alice"),
+        "evt:owned",
+        "Karpathy private note",
+    )
+    .await;
+    assert_ne!(shared, owned);
+    let value = call_tool_json(
+        server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "karpathy".into(),
+                    limit: Some(5),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global: Some(true),
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: Some(QueryUnit::Passage),
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
+                }),
+                test_optional_parts(),
+            )
+            .await
+            .unwrap(),
+    );
+    let evidence = value
+        .get("session_evidence")
+        .map(|e| e.as_array().cloned().unwrap_or_default())
+        .unwrap_or_default();
+    assert_eq!(
+        evidence.len(),
+        1,
+        "anonymous caller must see only the shared session; got {value}"
+    );
+    assert_eq!(
+        evidence[0].get("session_id").and_then(|v| v.as_str()),
+        Some(shared.to_string().as_str()),
+        "owned session must be excluded; got {value}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .all(|row| row.get("session_id").and_then(|v| v.as_str())
+                != Some(owned.to_string().as_str())),
+        "forbidden owned session leaked into evidence: {value}"
+    );
+}
+
+#[tokio::test]
+async fn global_session_evidence_respects_source_projects() {
+    let (_tmp, store, server, ws, default_proj) = setup_server().await;
+    let selected_proj = store
+        .writer
+        .get_or_create_project(ws, "selected-evidence", None)
+        .await
+        .unwrap();
+    let excluded = seed_session_with_event(
+        &store,
+        ws,
+        default_proj,
+        None,
+        "evt:excluded-project",
+        "crossstreamneedle excluded",
+    )
+    .await;
+    let selected = seed_session_with_event(
+        &store,
+        ws,
+        selected_proj,
+        None,
+        "evt:selected-project",
+        "crossstreamneedle selected",
+    )
+    .await;
+    let selected_id = selected.to_string();
+    let excluded_id = excluded.to_string();
+
+    let value = call_tool_json(
+        server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "crossstreamneedle".into(),
+                    limit: Some(5),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global: Some(true),
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: Some(QueryUnit::Passage),
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: Some(vec![selected_proj.to_string()]),
+                }),
+                test_optional_parts(),
+            )
+            .await
+            .unwrap(),
+    );
+    let evidence = value["session_evidence"]
+        .as_array()
+        .expect("selected project evidence");
+    assert_eq!(evidence.len(), 1, "source-project filter leaked: {value}");
+    assert_eq!(
+        evidence[0].get("session_id").and_then(|v| v.as_str()),
+        Some(selected_id.as_str())
+    );
+    assert!(
+        evidence.iter().all(|row| row
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            != Some(excluded_id.as_str())),
+        "excluded project session leaked: {value}"
+    );
+}
+
+#[tokio::test]
+async fn global_session_evidence_respects_since_cutoff() {
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    seed_session_with_event(
+        &store,
+        ws,
+        proj,
+        None,
+        "evt:before-cutoff",
+        "futurecutoffneedle evidence",
+    )
+    .await;
+
+    let value = call_tool_json(
+        server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "futurecutoffneedle".into(),
+                    limit: Some(5),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global: Some(true),
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: Some(QueryUnit::Passage),
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: Some("2100-01-01T00:00:00Z".into()),
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
+                }),
+                test_optional_parts(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert!(
+        value.get("session_evidence").is_none(),
+        "pre-cutoff session evidence leaked into global results: {value}"
+    );
+}
+
+fn global_passage_args(
+    query: &str,
+    unit: Option<QueryUnit>,
+    harness: Option<Vec<String>>,
+    kinds: Option<Vec<String>>,
+) -> QueryArgs {
+    QueryArgs {
+        query: query.into(),
+        limit: Some(5),
+        project: None,
+        scopes: Vec::new(),
+        workspace: None,
+        global: Some(true),
+        include_expired: None,
+        explain: None,
+        as_of: None,
+        unit,
+        parent_expansion: None,
+        content_budget: None,
+        since: None,
+        until: None,
+        machine: None,
+        harness,
+        kinds,
+        source_projects: None,
+    }
+}
+
+#[tokio::test]
+async fn global_session_evidence_respects_harness_allowlist() {
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    // seed_session_with_event records the session as OpenCode.
+    let seeded = seed_session_with_event(
+        &store,
+        ws,
+        proj,
+        None,
+        "evt:harness-allowlist",
+        "harnessfilterneedle evidence",
+    )
+    .await;
+
+    let excluded = call_tool_json(
+        server
+            .memory_query(
+                Parameters(global_passage_args(
+                    "harnessfilterneedle",
+                    Some(QueryUnit::Passage),
+                    Some(vec!["claude-code".into()]),
+                    None,
+                )),
+                test_optional_parts(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert!(
+        excluded.get("session_evidence").is_none(),
+        "out-of-allowlist harness evidence leaked: {excluded}"
+    );
+
+    let included = call_tool_json(
+        server
+            .memory_query(
+                Parameters(global_passage_args(
+                    "harnessfilterneedle",
+                    Some(QueryUnit::Passage),
+                    Some(vec![AgentKind::OpenCode.as_str().into()]),
+                    None,
+                )),
+                test_optional_parts(),
+            )
+            .await
+            .unwrap(),
+    );
+    let evidence = included["session_evidence"]
+        .as_array()
+        .unwrap_or_else(|| panic!("allowlisted harness evidence: {included}"));
+    assert_eq!(evidence.len(), 1, "{included}");
+    assert_eq!(
+        evidence[0]["session_id"].as_str(),
+        Some(seeded.to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn global_filters_reject_streams_that_cannot_enforce_them() {
+    let (_tmp, _store, server, _ws, _proj) = setup_server().await;
+    // Page kinds have no event-kind equivalent: reject, never broaden.
+    let kinds = server
+        .memory_query(
+            Parameters(global_passage_args(
+                "anything",
+                Some(QueryUnit::Passage),
+                None,
+                Some(vec!["decision".into()]),
+            )),
+            test_optional_parts(),
+        )
+        .await
+        .expect_err("kinds with global evidence must be rejected");
+    assert!(kinds.message.contains("kinds"), "{kinds:?}");
+    // Page-granularity global search cannot apply hard filters.
+    let page = server
+        .memory_query(
+            Parameters(global_passage_args(
+                "anything",
+                None,
+                Some(vec!["codex".into()]),
+                None,
+            )),
+            test_optional_parts(),
+        )
+        .await
+        .expect_err("hard filters without passage granularity must be rejected");
+    assert!(page.message.contains("passage"), "{page:?}");
+}
+
+#[tokio::test]
+async fn memory_query_passage_limit_zero_returns_empty_without_error() {
+    // `limit=0` short-circuits both the passage hits and the evidence list
+    // before any SQL runs — the call must succeed with empty results, not
+    // error. Page-mode clamps 1..=100, so this documented contract is
+    // exercised through the passage path which preserves limit=0.
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    seed_session_with_event(&store, ws, proj, None, "evt:1", "Karpathy passage note").await;
+    let value = call_tool_json(
+        server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "karpathy".into(),
+                    limit: Some(0),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global: None,
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: Some(QueryUnit::Passage),
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
+                }),
+                OptionalParts(test_parts_default()),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        value["hits"].as_array().unwrap().len(),
+        0,
+        "limit=0 must return no passage hits; got {value}"
+    );
+    assert!(
+        value.get("session_evidence").is_none(),
+        "limit=0 must omit the empty evidence field; got {value}"
+    );
+}
+
+#[tokio::test]
+async fn memory_query_is_backward_compatible_when_evidence_is_empty() {
+    // With no matching session events the `session_evidence` field must be
+    // entirely absent from the serialized response (`skip_serializing_if`),
+    // so the JSON an existing caller already parses is byte-identical.
+    // setup_server seeds a page but no session events.
+    let (_tmp, _store, server, _ws, _proj) = setup_server().await;
+    let value = call_tool_json(
+        server
+            .memory_query(
+                Parameters(QueryArgs {
+                    query: "karpathy".into(),
+                    limit: Some(5),
+                    project: None,
+                    scopes: Vec::new(),
+                    workspace: None,
+                    global: None,
+                    include_expired: None,
+                    explain: None,
+                    as_of: None,
+                    unit: None,
+                    parent_expansion: None,
+                    content_budget: None,
+                    since: None,
+                    until: None,
+                    machine: None,
+                    harness: None,
+                    kinds: None,
+                    source_projects: None,
+                }),
+                OptionalParts(test_parts_default()),
+            )
+            .await
+            .unwrap(),
+    );
+    // Existing keys unchanged and present.
+    assert_eq!(
+        value["hits"].as_array().unwrap().len(),
+        1,
+        "expected the seeded page hit; got {value}"
+    );
+    assert!(
+        value.get("session_evidence").is_none(),
+        "empty evidence must be omitted for byte-compat; got {value}"
+    );
+    assert!(
+        value.get("global_hits").is_none() && value.get("raw_hits").is_none(),
+        "other additive fields absent when empty; got {value}"
+    );
+}
+
+// ---- end session-evidence field tests ----
