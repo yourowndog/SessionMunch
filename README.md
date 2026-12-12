@@ -56,11 +56,12 @@ Your knowledge and history belong to you. Markdown keeps the wiki inspectable; S
 
 ## Status
 
-SessionMunch is under active development toward **v0.1.0**. The source is available now; release acceptance is not implied by a green historical build or by the presence of packaging files.
-
-The current development work includes stable project aliases, stronger OpenCode 2 continuity, account-export history import, compressed Codex journals, and more efficient global passage retrieval. The latest integration candidate is tracked in [PR #40](https://github.com/yourowndog/SessionMunch/pull/40). See its exact-commit checks and limitations rather than treating an older test count as a current release certificate.
-
-Native archives, Docker and package publication are separate distribution checks. Until a channel has a verified release, use the source installation below. JEV is a planned optional reranker, not an enabled runtime provider yet.
+**v0.1.0 is an experimental first release.** The local store, hooks, MCP
+server, history import and backup/restore are tested on Linux, macOS and
+Windows in CI. Browser visible-turn capture is a prototype tested only on
+synthetic pages, and Docker Hub and AUR packages are not published yet. The
+full list is under **Known limitations** in the [changelog](CHANGELOG.md).
+JEV is a planned optional reranker, not an enabled runtime provider yet.
 
 ---
 
