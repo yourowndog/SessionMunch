@@ -20,7 +20,8 @@ macOS and Windows in CI, but the items below are not yet proven in real use.
   capture on a real ChatGPT or Claude conversation has not been accepted, and
   the provider page shapes it relies on can change without notice.
 - The visible-turn collector JavaScript suite runs by hand, not in CI.
-- Release artifacts are GitHub-hosted binaries only. Docker Hub and AUR
+- Release artifacts are GitHub-hosted binaries only, published as the
+  latest release with an "(experimental)" title. Docker Hub and AUR
   packages are not published for this release.
 - JEV is a planned optional reranker, not an enabled provider.
 - Hosted account-export import is checked against fixtures, not against every

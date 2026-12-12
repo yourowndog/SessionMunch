@@ -570,16 +570,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.validate-version.outputs.version }}
         run: |
-          # 0.x releases are experimental: publish them as pre-releases.
+          # Stays --latest: the install wrappers download from releases/latest.
+          # 0.x releases are labelled experimental in the title instead.
           case "$VERSION" in
-            0.*) release_flag=--prerelease ;;
-            *) release_flag=--latest ;;
+            0.*) title="$GITHUB_REF_NAME (experimental)" ;;
+            *) title="$GITHUB_REF_NAME" ;;
           esac
           gh release create "$GITHUB_REF_NAME" artifacts/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
+            --title "$title" \
             --notes-file body.md \
-            $release_flag
+            --latest
 
   aur:
     name: aur publish
