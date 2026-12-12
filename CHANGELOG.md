@@ -167,6 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#t_c51f1a51).
 
 ### Fixed
+- Update `serde_json` from 1.0.150 to 1.0.157 in `Cargo.lock` to pick up fixes for RUSTSEC-2026-0649 (`RawValue` from a map skipped JSON validation), RUSTSEC-2026-0650 (stack overflow parsing a `Value` from untrusted input) and RUSTSEC-2026-0659 (non-UTF-8 error message for a `bool` map key). Lockfile only; the `serde_json = "1"` requirement is unchanged.
 - Global `memory_query` hard filters (`source_projects`, `machine`, `harness`, `since`, `until`) now also constrain the response's `session_evidence`, with owner isolation kept. Filters a stream cannot enforce are rejected instead of broadened: `kinds` with global evidence, and any hard filter outside `unit=passage`. Evidence time bounds apply to ledger record time (`created_at`), not original occurrence.
 - `backup` now includes `artifacts/`. `restore` extracts and validates in isolated staging, then installs with rollback. If the rollback also fails, the parked originals are kept and their path is reported. A forced restore replaces `wiki/` and `db/` and leaves live `config.toml` and `artifacts/` alone when the archive lacks them.
 - A native history import whose large-payload artifact upload fails no longer queues truncated events or advances the session cursor. The next run retries the whole payload.
