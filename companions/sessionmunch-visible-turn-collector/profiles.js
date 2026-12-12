@@ -45,7 +45,7 @@ globalThis.__sessionmunchProfiles = {
       if (ids.length !== 1) return null;
       if (role === "user" && body.getAttribute("data-accepted-prompt-id") !== ids[0]) return null;
       return ids[0];
-    },
+    }, // UNVERIFIED (absent when idle)
     finalSelectors: { assistant: "[data-final-response][data-chatgpt-assistant-response]" }, // live DOM marker verified Dec4
     defaultFinality: { user: "final", assistant: "unknown" },
     authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)
