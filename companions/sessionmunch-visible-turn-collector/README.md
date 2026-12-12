@@ -107,8 +107,10 @@ web-accessible, so provider pages cannot load it, and it adds no permission.
 the host. Reloading or stopping the extension discards them.
 
 **Provider controls inside a turn.** A profile can list
-`textExcludeSelectors`. The exact rendered label of a matching control at the
-very end of the turn text is removed, with the line break before it. The
+`textExcludeSelectors`. A matching control is removed at most once, and only
+when it is the last content of the turn body and its exact rendered label ends
+the text; the line break before it goes too. Text that merely ends with the
+same words is kept. The
 ChatGPT profile uses `["button"]`, so its "Show more" expander on long user
 messages does not create a second revision of the same message. A label
 inside the text is kept.

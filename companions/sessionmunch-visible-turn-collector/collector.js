@@ -128,21 +128,26 @@
       if (!target) return "";
       let text = target.innerText;
       // Provider controls rendered inside the turn body (ChatGPT's "Show more"
-      // expander) are UI, not turn text. Remove only an exact rendered control
-      // label at the very end, plus the line break before it; a label inside
-      // the text is left alone. The Rust host still does all normalization.
-      const labels = (profile.textExcludeSelectors || [])
-        .flatMap((sel) => [...target.querySelectorAll(sel)])
-        .map((control) => control.innerText)
-        .filter((label) => label && label.trim());
-      for (let changed = true; changed;) {
-        changed = false;
-        for (const label of labels) {
-          if (text.endsWith(label)) {
-            text = text.slice(0, -label.length).replace(/\n+$/, "");
-            changed = true;
-          }
-        }
+      // expander) are UI, not turn text. Each matching control is removed at
+      // most once, and only when it is the last text-bearing content of the
+      // body and its exact rendered label ends the text (plus the line break
+      // before it). Turn text that merely ends with the same words is kept.
+      // The Rust host still does all normalization.
+      const controls = [...new Set((profile.textExcludeSelectors || [])
+        .flatMap((sel) => [...target.querySelectorAll(sel)]))];
+      // Last control first (reverse document order).
+      controls.sort((a, b) => (a.compareDocumentPosition(b) & global.Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1));
+      let removed = null; // content from here on is already gone
+      for (const control of controls) {
+        const label = control.innerText;
+        if (!label || !label.trim()) continue;
+        const after = global.document.createRange();
+        after.setStartAfter(control);
+        if (removed) after.setEndBefore(removed);
+        else after.setEnd(target, target.childNodes.length);
+        if (after.toString().trim() || !text.endsWith(label)) break;
+        text = text.slice(0, -label.length).replace(/\n+$/, "");
+        removed = control;
       }
       return text;
     }
