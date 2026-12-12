@@ -14,6 +14,7 @@ pub mod auto_improve_report;
 pub mod backfill;
 pub mod backup;
 pub mod bootstrap;
+pub mod capture_host;
 pub mod checkpoints;
 pub mod commit;
 pub mod compact;

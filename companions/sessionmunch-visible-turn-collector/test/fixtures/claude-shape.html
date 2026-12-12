@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- SYNTHETIC fixture modelling the claude.ai structure observed read-only on
+     2026-11-30 (feed of turns; user [data-testid=user-message]; assistant
+     [data-is-streaming]; per-turn <time datetime>; no message-id attribute).
+     Not provider markup. Conversation id comes from the path or #/chat/<uuid>. -->
+<html><head><meta charset="utf-8"><title>synthetic claude-shape</title>
+<style>.hidden-reasoning{display:none}</style></head>
+<body><main><div role="feed" aria-label="Chat messages" id="feed"></div></main>
+<script>
+"use strict";
+const feed = document.getElementById("feed");
+let last = null;
+function user(text) {
+  const el = document.createElement("div");
+  el.innerHTML = '<div data-testid="user-message"><p></p></div><div role="toolbar"><time datetime="2026-11-30T12:00:00Z">now</time><button>Edit</button></div>';
+  el.querySelector("p").textContent = text;
+  feed.appendChild(el);
+  return el.querySelector('[data-testid="user-message"]');
+}
+function assistant(text, streaming) {
+  // Content and toolbar are siblings here (real nesting UNVERIFIED).
+  const wrap = document.createElement("div");
+  wrap.innerHTML = '<div data-is-streaming="false"><div class="body"><p></p><span class="hidden-reasoning">synthetic hidden reasoning</span></div></div><div role="toolbar"><button>Copy</button><time datetime="2026-11-30T12:00:01Z">now</time></div>';
+  const el = wrap.firstElementChild;
+  el.setAttribute("data-is-streaming", streaming ? "true" : "false");
+  el.querySelector("p").textContent = text;
+  feed.appendChild(wrap);
+  return el;
+}
+let firstUser = null;
+const steps = [
+  () => { firstUser = user("synthetic question"); last = assistant("partial", true); },
+  () => { last.querySelector("p").textContent = "synthetic answer"; last.setAttribute("data-is-streaming", "false"); },
+  () => { firstUser.querySelector("p").textContent = "synthetic question (edited)"; },
+  () => { last.parentElement.remove(); last = assistant("regen partial", true); },
+  () => { last.querySelector("p").textContent = "synthetic answer"; last.setAttribute("data-is-streaming", "false"); },
+  () => { user("continue"); assistant("ok", false); user("continue"); assistant("ok", false); },
+];
+window.__fixtureStep = (n) => { steps[n - 1](); return n; };
+window.__fixtureSteps = steps.length;
+window.__authWall = () => { const w = document.createElement("div"); w.setAttribute("data-sm-fixture-auth-wall", ""); document.body.appendChild(w); user("after logout"); };
+</script></body></html>

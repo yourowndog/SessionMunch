@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- SYNTHETIC fixture modelling the chatgpt.com structure observed read-only
+     on 2026-11-30 (h4 "You said:"/"ChatGPT said:" headings, "Latest response"
+     heading, no per-message attributes, stop button only while streaming).
+     Not provider markup. Conversation id comes from the path or #/c/<uuid>. -->
+<html><head><meta charset="utf-8"><title>synthetic chatgpt-shape</title></head>
+<body><main id="thread"><h4>Latest response</h4></main>
+<script>
+"use strict";
+const thread = document.getElementById("thread");
+function turn(label, text) {
+  const el = document.createElement("div");
+  el.innerHTML = '<h4></h4><div class="markdown"><p></p></div><div role="group"><button>Copy message</button></div>';
+  el.querySelector("h4").textContent = label;
+  el.querySelector("p").textContent = text;
+  thread.appendChild(el);
+  return el;
+}
+let reply = null;
+const stop = () => { const b = document.createElement("button"); b.setAttribute("data-testid", "stop-button"); b.id = "stop"; document.body.appendChild(b); };
+const steps = [
+  () => { turn("You said:", "synthetic question"); stop(); reply = turn("ChatGPT said:", "partial"); },
+  () => { reply.querySelector("p").textContent = "synthetic answer"; document.getElementById("stop").remove(); },
+];
+window.__fixtureStep = (n) => { steps[n - 1](); return n; };
+window.__fixtureSteps = steps.length;
+</script></body></html>
