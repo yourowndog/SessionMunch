@@ -27,14 +27,12 @@ use std::path::PathBuf;
 use std::str::FromStr as _;
 
 use axum::extract::State;
-#[cfg(test)]
 use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
 use sessionmunch_core::{ActorContext, OwnerFilter};
 use sessionmunch_core::{
     AgentKind, AuthLevel, Capability, NewSession, NewSessionEvent, Sanitizer, SessionId,
@@ -77,8 +75,8 @@ pub struct SessionEventState {
 pub fn session_events_router(state: SessionEventState) -> Router {
     Router::new()
         .route("/session-events", post(ingest_batch))
-        // Replay is intentionally not mounted until explicit authenticated
-        // owner/scope authorization is accepted. Collection uses POST only.
+        .route("/session-events/sessions", get(list_scoped_sessions))
+        .route("/session-events/{session_id}/visible-turns", get(visible_turns))
         .with_state(state)
 }
 
@@ -100,6 +98,29 @@ fn api_failure(status: StatusCode, message: impl Into<String>) -> ApiFailure {
 
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     api_failure(status, message).into_response()
+}
+
+fn require_authenticated_read(level: Option<Extension<AuthLevel>>) -> Result<(), ApiFailure> {
+    let Some(Extension(auth_level)) = level else {
+        return Err(api_failure(
+            StatusCode::UNAUTHORIZED,
+            "authenticated bearer identity required for scoped session replay",
+        ));
+    };
+    if matches!(auth_level, AuthLevel::Anonymous) {
+        return Err(api_failure(
+            StatusCode::UNAUTHORIZED,
+            "authenticated bearer identity required for scoped session replay",
+        ));
+    }
+    auth_level.authorize(Capability::NormalRead, true).map_err(|failure| {
+        let status = if failure.is_authentication_required() {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        api_failure(status, failure.message())
+    })
 }
 
 fn authorize(
@@ -275,8 +296,75 @@ async fn ingest_batch(
         .into_response()
 }
 
+/// Query for `GET /session-events/sessions`.
+#[derive(Debug, Clone, Deserialize)]
+struct ScopedSessionsQuery {
+    pub workspace: String,
+    pub project: String,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub native_session_id: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct ScopedSessionsResponse {
+    sessions: Vec<sessionmunch_store::ScopedSessionEntry>,
+}
+
+/// `GET /session-events/sessions`
+async fn list_scoped_sessions(
+    State(state): State<SessionEventState>,
+    level: Option<Extension<AuthLevel>>,
+    actor: Option<Extension<ActorContext>>,
+    Query(query): Query<ScopedSessionsQuery>,
+) -> Response {
+    if let Err(response) = require_authenticated_read(level) {
+        return response.into_response();
+    }
+    let workspace = match state
+        .reader
+        .find_workspace(query.workspace.trim().to_owned())
+        .await
+    {
+        Ok(Some(id)) => id,
+        Ok(None) => return (StatusCode::OK, Json(ScopedSessionsResponse { sessions: vec![] })).into_response(),
+        Err(failure) => return error(StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()),
+    };
+    let project = match state
+        .reader
+        .find_project(workspace, query.project.trim().to_owned())
+        .await
+    {
+        Ok(Some(id)) => id,
+        Ok(None) => return (StatusCode::OK, Json(ScopedSessionsResponse { sessions: vec![] })).into_response(),
+        Err(failure) => return error(StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()),
+    };
+    let owner = actor.map_or(OwnerFilter::Unattributed, |Extension(actor)| {
+        OwnerFilter::for_actor_context(&actor)
+    });
+    let harness = query.harness.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let native_id = query.native_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    match state
+        .reader
+        .list_scoped_sessions(
+            workspace,
+            project,
+            owner,
+            harness,
+            native_id,
+            query.limit.unwrap_or(100),
+        )
+        .await
+    {
+        Ok(sessions) => (StatusCode::OK, Json(ScopedSessionsResponse { sessions })).into_response(),
+        Err(failure) => error(StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()),
+    }
+}
+
 /// Query for `GET /session-events/{session_id}/visible-turns`.
-#[cfg(test)]
 #[derive(Debug, Clone, Deserialize)]
 struct VisibleTurnsQuery {
     /// Workspace the caller is enrolled for; must own the session.
@@ -302,7 +390,6 @@ struct VisibleTurnsQuery {
 /// found. A cursor whose anchor no longer matches returns `status: reset` and
 /// no turns, so consumers stop instead of skipping. Never returns tool
 /// payloads, hook mirrors or raw metadata.
-#[cfg(test)]
 async fn visible_turns(
     State(state): State<SessionEventState>,
     Path(session_id): Path<String>,
@@ -310,7 +397,7 @@ async fn visible_turns(
     actor: Option<Extension<ActorContext>>,
     Query(query): Query<VisibleTurnsQuery>,
 ) -> Response {
-    if let Err(response) = authorize(level, Capability::NormalRead) {
+    if let Err(response) = require_authenticated_read(level) {
         return response.into_response();
     }
     let Ok(session_id) = SessionId::from_str(session_id.trim()) else {
@@ -544,7 +631,7 @@ mod tests {
         let response = visible_turns(
             State(state.clone()),
             Path(session_id.to_string()),
-            None,
+            Some(Extension(AuthLevel::Root)),
             None,
             Query(query),
         )
@@ -597,7 +684,7 @@ mod tests {
             visible_turns(
                 State(state.clone()),
                 Path(session_id.clone()),
-                None,
+                Some(Extension(AuthLevel::User)),
                 actor,
                 Query(query("private-history", "hosted", None)),
             )
@@ -609,7 +696,7 @@ mod tests {
         let missing = visible_turns(
             State(state.clone()),
             Path(SessionId::new().to_string()),
-            None,
+            Some(Extension(AuthLevel::User)),
             Some(Extension(ActorContext {
                 user: Some("bob".into()),
                 ..ActorContext::default()
@@ -910,4 +997,75 @@ mod tests {
             "the session is left due for the tick"
         );
     }
+
+    #[tokio::test]
+    async fn visible_turns_and_sessions_fail_closed_without_auth() {
+        let temp = TempDir::new().unwrap();
+        let store = Store::open(temp.path()).unwrap();
+        let state = test_state(&store);
+        let sid = SessionId::new().to_string();
+        let mut body = request_body(
+            "private-history",
+            "hosted",
+            &sid,
+            "chatgpt",
+            vec![visible_event("hosted:m1:1", WorkstreamEventKind::Message, "user", "hi")],
+        );
+        body.provenance.native_session_id = Some("nat-123".into());
+        assert_eq!(
+            ingest_batch(State(state.clone()), None, Json(body)).await.status(),
+            StatusCode::ACCEPTED
+        );
+
+        // Anonymous or missing AuthLevel must return 401 on replay and catalog
+        for level in [None, Some(Extension(AuthLevel::Anonymous))] {
+            let r1 = visible_turns(
+                State(state.clone()),
+                Path(sid.clone()),
+                level,
+                None,
+                Query(query("private-history", "hosted", None)),
+            )
+            .await;
+            assert_eq!(r1.status(), StatusCode::UNAUTHORIZED);
+
+            let r2 = list_scoped_sessions(
+                State(state.clone()),
+                level,
+                None,
+                Query(ScopedSessionsQuery {
+                    workspace: "private-history".into(),
+                    project: "hosted".into(),
+                    harness: None,
+                    native_session_id: None,
+                    limit: None,
+                }),
+            )
+            .await;
+            assert_eq!(r2.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // Authenticated caller can list scoped sessions with filters
+        let ok = list_scoped_sessions(
+            State(state.clone()),
+            Some(Extension(AuthLevel::Root)),
+            None,
+            Query(ScopedSessionsQuery {
+                workspace: "private-history".into(),
+                project: "hosted".into(),
+                harness: Some("chatgpt".into()),
+                native_session_id: Some("nat-123".into()),
+                limit: Some(10),
+            }),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let bytes = to_bytes(ok.into_body(), 65536).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(data["sessions"][0]["session_id"], sid);
+        assert_eq!(data["sessions"][0]["native_session_id"], "nat-123");
+        assert_eq!(data["sessions"][0]["max_sequence"], 1);
+    }
+
 }

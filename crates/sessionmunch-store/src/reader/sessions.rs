@@ -68,6 +68,38 @@ impl ReaderPool {
     ///
     /// # Errors
     /// Propagates any SQL or pool error.
+    /// List sessions inside `(workspace_id, project_id)` admitted by `owner`.
+    ///
+    /// # Errors
+    /// Propagates any SQL or pool error.
+    pub async fn list_scoped_sessions(
+        &self,
+        workspace_id: WorkspaceId,
+        project_id: ProjectId,
+        owner: OwnerFilter,
+        harness: Option<String>,
+        native_session_id: Option<String>,
+        limit: usize,
+    ) -> StoreResult<Vec<crate::ScopedSessionEntry>> {
+        self.with_conn(move |conn| {
+            crate::session_events::list_scoped_sessions(
+                conn,
+                &workspace_id,
+                &project_id,
+                &owner,
+                harness.as_deref(),
+                native_session_id.as_deref(),
+                limit,
+            )
+        })
+        .await
+    }
+
+    /// Scoped visible conversation turns ordered by `(sequence_no, event_id)`,
+    /// strictly after `after` when provided, capped at `scan_limit`.
+    ///
+    /// # Errors
+    /// Propagates any SQL or pool error.
     pub async fn visible_turns_after(
         &self,
         session_id: SessionId,

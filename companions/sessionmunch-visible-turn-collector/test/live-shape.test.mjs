@@ -221,3 +221,24 @@ test("chatgpt live pair only: history stays provisional; a fresh streamed pair i
   ]);
   assert.ok(fresh.every((r) => !("occurred_at" in r)), "no invented occurrence time");
 });
+
+test("livePairOnly: fast sub-settleMs streaming turn still promotes canonical pair", async () => {
+  const U1 = "a2a2a2a2-0000-4000-8000-00000000a2a2", A1 = "b2b2b2b2-0000-4000-8000-00000000b2b2";
+  const page = await openPage(browser, fixture("chatgpt-shape.html", `/c/${GPT}`));
+  await installCollector(page, P.chatgpt, "chatgpt", { provisional: true, settleMs: 250 });
+  await page.evaluate(`(() => {
+    turn("You said:", "fast question", "${U1}");
+    stop();
+    const reply = turn("ChatGPT said:", "fast answer", "${A1}");
+    reply.querySelector(".markdown").setAttribute("data-final-response", "");
+    setTimeout(() => document.getElementById("stop").remove(), 30);
+  })()`);
+  const canon = await drain(page, 400);
+  assert.deepEqual(
+    canon.map((r) => [r.role, r.message_id, r.text]),
+    [
+      ["user", U1, "fast question"],
+      ["assistant", A1, "fast answer"],
+    ]
+  );
+});

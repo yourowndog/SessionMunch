@@ -303,6 +303,75 @@ pub struct VisibleTurnPage {
     pub complete: bool,
 }
 
+/// Scoped session metadata returned by [`list_scoped_sessions`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScopedSessionEntry {
+    /// Portable ledger session id.
+    pub session_id: SessionId,
+    /// Native provider/harness session id when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_session_id: Option<String>,
+    /// Harness / provider identifier (e.g. `chatgpt`, `claude-chat`).
+    pub agent_kind: String,
+    /// Epoch-microsecond start timestamp.
+    pub started_at: i64,
+    /// Epoch-microsecond end timestamp when closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    /// Highest ledger sequence recorded for this session (0 when empty).
+    pub max_sequence: i64,
+}
+
+/// List sessions inside `(workspace_id, project_id)` admitted by `owner`.
+pub(crate) fn list_scoped_sessions(
+    conn: &Connection,
+    workspace_id: &WorkspaceId,
+    project_id: &ProjectId,
+    owner: &OwnerFilter,
+    harness: Option<&str>,
+    native_session_id: Option<&str>,
+    limit: usize,
+) -> StoreResult<Vec<ScopedSessionEntry>> {
+    let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.native_session_id, s.agent_kind, s.started_at, s.ended_at, s.actor_user,                 COALESCE((SELECT MAX(se.sequence) FROM session_events se WHERE se.session_id = s.id), 0) AS max_seq          FROM sessions s          WHERE s.workspace_id = ?1 AND s.project_id = ?2            AND (?3 IS NULL OR s.agent_kind = ?3)            AND (?4 IS NULL OR s.native_session_id = ?4)          ORDER BY s.started_at DESC, s.id ASC          LIMIT ?5",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            workspace_id.as_bytes(),
+            project_id.as_bytes(),
+            harness,
+            native_session_id,
+            cap
+        ],
+        |row| {
+            let id_bytes: Vec<u8> = row.get(0)?;
+            let sid = SessionId::from_slice(&id_bytes).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(e))
+            })?;
+            Ok((
+                ScopedSessionEntry {
+                    session_id: sid,
+                    native_session_id: row.get(1)?,
+                    agent_kind: row.get(2)?,
+                    started_at: row.get(3)?,
+                    ended_at: row.get(4)?,
+                    max_sequence: row.get(6)?,
+                },
+                row.get::<_, Option<String>>(5)?,
+            ))
+        },
+    )?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (entry, actor) = row?;
+        if owner.admits(actor.as_deref()) {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
 /// Read finalized visible turns strictly after `after` for a session that
 /// belongs to `(workspace_id, project_id)` and is admitted by `owner`.
 /// Returns `None` when the session is not visible in that scope, without

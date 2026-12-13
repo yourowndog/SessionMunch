@@ -84,8 +84,8 @@ pub use scope::{
 pub use session_consolidation::{SESSION_CONSOLIDATION_MAX_ATTEMPTS, SessionConsolidationJob};
 pub use session_digest::SessionDigest;
 pub use session_events::{
-    MAX_TRANSCRIPT_EVENTS, MAX_VISIBLE_TURN_SCAN, VisibleTurn, VisibleTurnPage,
-    VisibleTurnPageStatus,
+    MAX_TRANSCRIPT_EVENTS, MAX_VISIBLE_TURN_SCAN, ScopedSessionEntry, VisibleTurn,
+    VisibleTurnPage, VisibleTurnPageStatus,
 };
 pub use sessionmunch_core::session_events::SessionEventHit;
 pub use users::{

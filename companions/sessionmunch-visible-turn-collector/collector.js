@@ -184,12 +184,16 @@
       };
       // Untimed ChatGPT history stays provisional. Only a new accepted user ID
       // seen during a real streaming episode can establish a fresh pair.
+      // Use the mutation-time streaming latch so sub-settleMs responses still
+      // register as a live streaming episode instead of falling back to provisional.
       if (profile.livePairOnly) {
         const ids = found.map(({element, role}) => nativeId(element, role));
         const streaming = Boolean(global.document.querySelector(profile.globalStreamingSelector));
+        const observedStreaming = streaming || streamingObservedSinceLastScan;
+        streamingObservedSinceLastScan = false;
         const lastUser = found.findLastIndex(x => x.role === "user");
         const uid = ids[lastUser];
-        if (state.initialized && streaming && uid && !state.seenNative.has(uid)) state.liveUser = uid;
+        if (state.initialized && observedStreaming && uid && !state.seenNative.has(uid)) state.liveUser = uid;
         if (!streaming && state.liveUser && uid === state.liveUser) {
           const last = found.length - 1;
           if (last > lastUser && found[last].role === "assistant" && ids[last] && finality(found[last].element, "assistant") === "final") {
@@ -260,7 +264,12 @@
     let observer = null;
     let started = false;
     let timer = null;
+    let streamingObservedSinceLastScan = false;
     function schedule() {
+      if (profile.livePairOnly && profile.globalStreamingSelector &&
+          global.document.querySelector(profile.globalStreamingSelector)) {
+        streamingObservedSinceLastScan = true;
+      }
       if (timer !== null) global.clearTimeout(timer);
       timer = global.setTimeout(() => { timer = null; scan(); }, settleMs);
     }
