@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Correct the v0.1.0 notes, which are frozen as tagged. The "Show more" entry
+  describes the rule before its final fix: each matching control is removed at
+  most once, and only when it is the last content of the turn body, so a
+  message whose own text ends in "Show more" is kept unchanged. v0.1.0 also has
+  two unlisted limitations: release artifacts carry SHA-256 checksums but no
+  signed build-provenance attestation, and on macOS a wiki commit that races
+  other commits can rarely fail. No data is lost, and the next commit picks the
+  files up (#46).
+
 ## [0.1.0] - 2026-12-12
 
 First public SessionMunch release. It is **experimental**: the core store,
