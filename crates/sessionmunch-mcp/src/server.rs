@@ -1574,8 +1574,9 @@ impl SessionMunchServer {
             }
             obs.sort_by(|a, b| {
                 a.rank
-                    .partial_cmp(&b.rank)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .total_cmp(&b.rank)
+                    .then_with(|| a.session_id.as_bytes().cmp(b.session_id.as_bytes()))
+                    .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
             });
             obs.truncate(limit);
             obs
@@ -3013,8 +3014,11 @@ impl SessionMunchServer {
             .and_then(|filter| filter.harness.clone())
             .map(|values| values.into_iter().map(Some).collect())
             .unwrap_or_else(|| vec![None]);
-        let rounds =
-            scope_rounds.len() * project_rounds.len() * machine_rounds.len() * harness_rounds.len();
+        let rounds = scope_rounds
+            .len()
+            .saturating_mul(project_rounds.len())
+            .saturating_mul(machine_rounds.len())
+            .saturating_mul(harness_rounds.len());
         if rounds > 256 {
             return Err(McpError::invalid_params(
                 "global filter combination expands to more than 256 session-evidence searches",
@@ -3047,7 +3051,11 @@ impl SessionMunchServer {
                         for hit in hits {
                             match best_by_session.entry(hit.session_id) {
                                 std::collections::hash_map::Entry::Occupied(mut slot) => {
-                                    if hit.rank < slot.get().rank {
+                                    if hit.rank.total_cmp(&slot.get().rank).is_lt()
+                                        || (hit.rank.total_cmp(&slot.get().rank).is_eq()
+                                            && (hit.sequence, &hit.event_id)
+                                                < (slot.get().sequence, &slot.get().event_id))
+                                    {
                                         slot.insert(hit);
                                     }
                                 }
@@ -3063,8 +3071,10 @@ impl SessionMunchServer {
         let mut evidence: Vec<_> = best_by_session.into_values().collect();
         evidence.sort_by(|a, b| {
             a.rank
-                .partial_cmp(&b.rank)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&b.rank)
+                .then_with(|| a.session_id.as_bytes().cmp(b.session_id.as_bytes()))
+                .then_with(|| a.sequence.cmp(&b.sequence))
+                .then_with(|| a.event_id.cmp(&b.event_id))
         });
         evidence.truncate(SESSION_EVIDENCE_MAX_HITS);
         for hit in &mut evidence {
@@ -3989,10 +3999,10 @@ fn named_scope_args_present(workspace: Option<&str>, project: Option<&str>) -> b
 fn passage_filter_args_present(args: &QueryArgs) -> bool {
     args.since.as_deref().is_some_and(|s| !s.trim().is_empty())
         || args.until.as_deref().is_some_and(|s| !s.trim().is_empty())
-        || args.machine.as_ref().is_some_and(|v| !v.is_empty())
-        || args.harness.as_ref().is_some_and(|v| !v.is_empty())
-        || args.kinds.as_ref().is_some_and(|v| !v.is_empty())
-        || args.source_projects.as_ref().is_some_and(|v| !v.is_empty())
+        || args.machine.is_some()
+        || args.harness.is_some()
+        || args.kinds.is_some()
+        || args.source_projects.is_some()
 }
 
 fn ok_json<T: Serialize>(value: &T) -> Result<CallToolResult, McpError> {

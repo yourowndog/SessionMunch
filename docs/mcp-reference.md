@@ -74,6 +74,12 @@ Search the knowledge base using hybrid Reciprocal Rank Fusion across FTS5, entit
   - `unit` (string, optional, default: `page`): `page` or `passage`. Passage mode returns matching spans instead of whole pages and falls back to FTS5-only when no embedder is configured.
   - `parent_expansion` (string, optional, default: `none`): `none`, `section`, or `document`. Parent context attached to passage hits. Ignored in page mode.
   - `content_budget` (integer, optional, default: 8192): Approximate character cap per hit. `0` means no cap.
+  - `since` / `until` (ISO-8601 strings, optional): Hard lower/upper bounds on wiki page `updated_at` and session evidence ledger `created_at` (not original occurrence time); `since` may not exceed `until`.
+  - `machine` (array of non-empty strings, optional): Hard allowlist on wiki `$.machine` and session machine; excluded sources never rank.
+  - `harness` (array of non-empty strings, optional): Hard allowlist on wiki `$.agent` and session harness.
+  - `kinds` (array of strings, optional): Hard allowlist of page kinds `rule`, `slot`, `session`, `decision`, `gotcha`, `concept`, `procedure`, `note`, `fact`; rejected when session evidence is present because session event kinds have no equivalent mapping.
+  - `source_projects` (array of project-id UUID strings, optional): Hard allowlist of source project ids for both passages and sessions; incompatible with `workspace`, `project`, or `scopes`.
+  - All six filters require `global=true` and `unit="passage"`; omission or `null` means unconstrained, **empty arrays are rejected**, not treated as unconstrained. Filtered-out sources cannot appear in `hits` or `session_evidence`. `global=true` in page mode remains the legacy FTS-only path and rejects these filters.
 
 ```json
 {"name": "memory_query", "arguments": {"query": "auth token rotation", "workspace": "acme", "project": "api", "limit": 5}}

@@ -8818,3 +8818,26 @@ async fn memory_query_is_backward_compatible_when_evidence_is_empty() {
 }
 
 // ---- end session-evidence field tests ----
+
+#[tokio::test]
+async fn empty_global_allowlists_never_fall_through_to_unfiltered_page_search() {
+    let (_tmp, _store, server, _ws, _proj) = setup_server().await;
+    for unit in [Some(QueryUnit::Page), Some(QueryUnit::Passage)] {
+        for field in ["machine", "harness", "kinds", "source_projects"] {
+            let mut args = global_passage_args("needle", unit, None, None);
+            match field {
+                "machine" => args.machine = Some(Vec::new()),
+                "harness" => args.harness = Some(Vec::new()),
+                "kinds" => args.kinds = Some(Vec::new()),
+                _ => args.source_projects = Some(Vec::new()),
+            }
+            assert!(
+                server
+                    .memory_query(Parameters(args), test_optional_parts())
+                    .await
+                    .is_err(),
+                "empty {field} must fail in {unit:?} mode"
+            );
+        }
+    }
+}
