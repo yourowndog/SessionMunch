@@ -560,7 +560,9 @@ fn wrapper_updates_and_install_docs_use_verified_release_assets() {
             "{path} must not install an executable from mutable main"
         );
         assert!(
-            !docs.contains("raw.githubusercontent.com/yourowndog/SessionMunch/main/bin/sessionmunch"),
+            !docs.contains(
+                "raw.githubusercontent.com/yourowndog/SessionMunch/main/bin/sessionmunch"
+            ),
             "{path} must not install an executable from mutable main"
         );
     }
