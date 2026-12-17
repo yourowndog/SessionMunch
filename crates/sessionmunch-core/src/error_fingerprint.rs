@@ -59,7 +59,7 @@ pub fn normalize_error_text(raw: &str) -> String {
     text = regex_replace(&text, r"\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b", TS);
 
     // Absolute POSIX and Windows paths.
-    text = regex_replace(&text, r"(?:/[A-Za-z0-9._-]+)+/?", PATH);
+    text = replace_posix_paths_outside_urls(&text);
     text = regex_replace(&text, r"\b[A-Za-z]:\\(?:[A-Za-z0-9._-]+\\?)+", PATH);
 
     // Hex addresses: 0x7f3a2b..., 0xdeadbeef (>= 4 hex digits).
@@ -112,6 +112,30 @@ fn hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+// URL authorities and routes are meaningful error detail, not filesystem paths.
+// Only normalize path-looking spans outside scheme:// URL tokens.
+fn replace_posix_paths_outside_urls(text: &str) -> String {
+    let urls = regex::Regex::new(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>]+")
+        .expect("internal URL regex invalid");
+    let mut result = String::with_capacity(text.len());
+    let mut end = 0;
+    for url in urls.find_iter(text) {
+        result.push_str(&regex_replace(
+            &text[end..url.start()],
+            r"(?:/[A-Za-z0-9._-]+)+/?",
+            PATH,
+        ));
+        result.push_str(url.as_str());
+        end = url.end();
+    }
+    result.push_str(&regex_replace(
+        &text[end..],
+        r"(?:/[A-Za-z0-9._-]+)+/?",
+        PATH,
+    ));
+    result
 }
 
 fn regex_replace(text: &str, pattern: &str, replacement: &str) -> String {
@@ -197,6 +221,24 @@ mod tests {
         let c = error_fingerprint("panic at 0x7ffd: called unwrap on None").unwrap();
         assert_ne!(a, c);
         assert_ne!(b, c);
+    }
+
+    #[test]
+    fn url_hosts_stay_distinct_while_filesystem_paths_converge() {
+        let alpha = "Error: request failed https://alpha.example.com/v1 at /var/log/one.log";
+        let beta = "Error: request failed https://beta.example.com/v1 at /tmp/two.log";
+        let same_host = "Error: request failed https://alpha.example.com/v1 at /tmp/two.log";
+        assert_eq!(
+            normalize_error_text(alpha),
+            "Error: request failed https://alpha.example.com/v1 at <path>"
+        );
+        assert_eq!(error_fingerprint(alpha), error_fingerprint(same_host));
+        assert_ne!(normalize_error_text(alpha), normalize_error_text(beta));
+        assert_ne!(error_fingerprint(alpha), error_fingerprint(beta));
+        assert_eq!(
+            normalize_error_text(&normalize_error_text(alpha)),
+            normalize_error_text(alpha)
+        );
     }
 
     #[test]

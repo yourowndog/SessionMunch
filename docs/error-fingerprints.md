@@ -11,6 +11,7 @@ object keys are retained. Non-error content receives no new key.
 The core utility `sessionmunch_core::error_fingerprint` deterministically
 replaces recognized timestamps, PIDs, hexadecimal addresses, and absolute
 POSIX/Windows paths with stable placeholders, then hashes the normalized text
+as URL authority and route text is preserved rather than mistaken for a filesystem path.
 with SHA-256. Error class and message words remain distinct. Normalization is
 idempotent; unrecognized formats retain their literal text rather than being
 guessed away. Error detection conservatively requires a whole-word `error`,
