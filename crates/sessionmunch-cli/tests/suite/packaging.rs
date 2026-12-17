@@ -159,6 +159,9 @@ fn launchd_agent_plist_is_home_independent_and_unthrottled() {
         .and_then(|stem| stem.to_str())
         .expect("the plist path has a file stem");
     assert!(agent.contains(&format!("<key>Label</key>\n  <string>{label}</string>")));
+    let docs = read_repo("docs/macos.md");
+    assert!(docs.contains(&format!("launchctl print gui/$(id -u)/{label}")));
+    assert!(docs.contains(&format!("`<label>` is `{label}`")));
 }
 
 // Substring assertions cannot see malformed XML, and a plist launchd refuses to
@@ -524,6 +527,7 @@ fn wrapper_updates_and_install_docs_use_verified_release_assets() {
     assert!(wrapper.contains("WRAPPER_SHA256_URL"));
     assert!(wrapper.contains("wrapper checksum mismatch; refusing update"));
     assert!(!wrapper.contains("raw.githubusercontent.com/akitaonrails/ai-memory/main"));
+    assert!(!wrapper.contains("raw.githubusercontent.com/yourowndog/SessionMunch/main"));
 
     let release = read_repo(".github/workflows/release.yml");
     for asset in [
@@ -543,11 +547,20 @@ fn wrapper_updates_and_install_docs_use_verified_release_assets() {
     assert!(release.contains("github-release:"));
     assert!(release.contains("contents: write"));
 
-    for path in ["README.md", "docs/install.md", "docs/windows.md"] {
+    for path in [
+        "README.md",
+        "docs/install.md",
+        "docs/windows.md",
+        "docs/issues-mempalace.md",
+    ] {
         let docs = read_repo(path);
         assert!(
             !docs
                 .contains("raw.githubusercontent.com/akitaonrails/ai-memory/main/bin/sessionmunch"),
+            "{path} must not install an executable from mutable main"
+        );
+        assert!(
+            !docs.contains("raw.githubusercontent.com/yourowndog/SessionMunch/main/bin/sessionmunch"),
             "{path} must not install an executable from mutable main"
         );
     }

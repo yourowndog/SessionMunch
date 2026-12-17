@@ -217,7 +217,7 @@ move the binary.
 Verify it came up:
 
 ```bash
-launchctl print gui/$(id -u)/com.github.akitaonrails.sessionmunch | grep state
+launchctl print gui/$(id -u)/com.sessionmunch.server | grep state
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:49374/mcp   # 405
 tail -f ~/Library/Logs/sessionmunch/stderr.log
 ```
@@ -234,7 +234,7 @@ tail -f ~/Library/Logs/sessionmunch/stderr.log
 | `loginctl enable-linger $USER` | no equivalent — a LaunchAgent stops at logout |
 | `EnvironmentFile=` | no equivalent — see the token note below |
 
-`<label>` is `com.github.akitaonrails.sessionmunch`. After editing the plist,
+`<label>` is `com.sessionmunch.server`. After editing the plist,
 `bootout` then `bootstrap` again; `kickstart -k` only restarts the process and
 does not re-read the definition.
 

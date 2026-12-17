@@ -44,7 +44,7 @@ case "${1:-}" in
   inspect)
     case "${4:-}" in
       '{{.Id}}') printf 'running-container-id\n' ;;
-      '{{.Config.Image}}') printf 'akitaonrails/ai-memory:latest\n' ;;
+      '{{.Config.Image}}') printf 'docker.io/yourowndog/sessionmunch:latest\n' ;;
       *PortBindings*) printf '%s\n' '-p 127.0.0.1:49374:49374/tcp ' ;;
       *Mounts*)
         if printf '%s\n' "${4:-}" | grep -q 'if \.Mode'; then
