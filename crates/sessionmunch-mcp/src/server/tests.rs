@@ -8841,3 +8841,43 @@ async fn empty_global_allowlists_never_fall_through_to_unfiltered_page_search() 
         }
     }
 }
+
+#[tokio::test]
+async fn global_session_evidence_equal_rank_has_stable_parent_order() {
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let mut ids = Vec::new();
+    for event_id in ["evt:tie-a", "evt:tie-b", "evt:tie-c"] {
+        ids.push(
+            seed_session_with_event(&store, ws, proj, None, event_id, "equalrankneedle").await,
+        );
+    }
+    let mut sorted = ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+    sorted.sort();
+    for _ in 0..4 {
+        let value = call_tool_json(
+            server
+                .memory_query(
+                    Parameters(global_passage_args(
+                        "equalrankneedle",
+                        Some(QueryUnit::Passage),
+                        None,
+                        None,
+                    )),
+                    test_optional_parts(),
+                )
+                .await
+                .unwrap(),
+        );
+        let evidence = value["session_evidence"]
+            .as_array()
+            .expect("three session evidence hits");
+        let actual: Vec<_> = evidence
+            .iter()
+            .map(|h| h["session_id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            actual, sorted,
+            "equal-ranked session parents require stable id ordering"
+        );
+    }
+}

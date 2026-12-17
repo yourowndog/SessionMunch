@@ -377,3 +377,7 @@ Return the canonical routing install payload: the marker-delimited block for `CL
 Different frontier models enforce strict restrictions on MCP tool parameter schemas:
 - **Google Vertex / Gemini CLI:** Disallows nested `anyOf` / nullable unions. Enable `gemini_safe_schemas = true` in config or append `?flavor=gemini` to the MCP URL.
 - **Bedrock / Moonshot:** Reject root schema combinators. Enable `strip_root_combinators = true` or append `?flavor=bedrock`.
+
+#### Global retrieval comparison fixture
+
+Run `cargo test -p sessionmunch-store benchmark_old_fts_vs_global_passages -- --ignored --nocapture` for a same-corpus comparison of legacy global **page** FTS (`search_pages`) and global **passage** retrieval without an embedder. The deterministic fixture has a page with twenty matching sections and a second independent answer; 31 warmed iterations report median lookup latency. On the sleeper test host (2026-12-17), old FTS returned 2 pages across 2 parents at median 5603 µs; passage retrieval returned 4 passages across the same 2 parents, with at most 3 from one page, at median 1240 µs. Both found both relevant parent pages (2/2 recall); passage mode additionally cites bounded sections. These different result granularities and host-specific timings are not a general speed claim; dense embedding and event-evidence lookup are excluded from the microbenchmark. `unit="passage"` is explicit to preserve page-mode clients; legacy global page mode remains FTS-only.
