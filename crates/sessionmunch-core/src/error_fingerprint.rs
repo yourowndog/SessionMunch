@@ -119,22 +119,25 @@ fn hex(bytes: &[u8]) -> String {
 fn replace_posix_paths_outside_urls(text: &str) -> String {
     let urls = regex::Regex::new(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>]+")
         .expect("internal URL regex invalid");
+    // An absolute path starts at a token boundary: start of text or after
+    // whitespace / opening punctuation. Without the boundary, slash-joined
+    // message text (MIME types like `application/json`, relative paths
+    // like `src/main.rs`) would collapse into the placeholder and erase
+    // meaningful error detail. The boundary character is captured and
+    // re-emitted verbatim (Rust regex has no lookbehind).
+    const POSIX_PATH: &str = r"(^|[\s:(\[\x22'`=<])((?:/[A-Za-z0-9._-]+)+/?)";
     let mut result = String::with_capacity(text.len());
     let mut end = 0;
     for url in urls.find_iter(text) {
         result.push_str(&regex_replace(
             &text[end..url.start()],
-            r"(?:/[A-Za-z0-9._-]+)+/?",
-            PATH,
+            POSIX_PATH,
+            "${1}<path>",
         ));
         result.push_str(url.as_str());
         end = url.end();
     }
-    result.push_str(&regex_replace(
-        &text[end..],
-        r"(?:/[A-Za-z0-9._-]+)+/?",
-        PATH,
-    ));
+    result.push_str(&regex_replace(&text[end..], POSIX_PATH, "${1}<path>"));
     result
 }
 
@@ -267,6 +270,42 @@ mod tests {
         let _ = error_fingerprint(raw);
         let _ = normalize_error_text(raw);
         assert_eq!(raw, before);
+    }
+
+    #[test]
+    fn slash_joined_text_is_not_a_path() {
+        // MIME types and relative paths are meaningful error detail, not
+        // volatile absolute paths: they must survive normalization and
+        // keep distinct errors distinct.
+        assert_eq!(
+            normalize_error_text("Error: expected application/json"),
+            "Error: expected application/json"
+        );
+        assert_ne!(
+            error_fingerprint("Error: expected application/json"),
+            error_fingerprint("Error: expected application/xml")
+        );
+        assert_eq!(
+            normalize_error_text("Error E0432 at src/main.rs:12:5"),
+            "Error E0432 at src/main.rs:12:5"
+        );
+        assert_ne!(
+            error_fingerprint("Error: cannot parse src/alpha.rs"),
+            error_fingerprint("Error: cannot parse src/beta.rs")
+        );
+        // Real absolute paths still converge, at any token boundary.
+        assert_eq!(
+            normalize_error_text("Error: cannot open /home/sam/projects/x.toml"),
+            "Error: cannot open <path>"
+        );
+        assert_eq!(
+            normalize_error_text("Error: cannot open (/var/log/app.log)"),
+            "Error: cannot open (<path>)"
+        );
+        assert_eq!(
+            error_fingerprint("Error: cannot open /home/sam/a.toml"),
+            error_fingerprint("Error: cannot open /tmp/b.toml")
+        );
     }
 
     #[test]
