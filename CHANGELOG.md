@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paths preserved) as navigation metadata, without changing exact event
   identity or content. No migration or backfill (#50).
 
+### Fixed
+
+- Fixed global hybrid retrieval hard filters: empty filter lists
+  (`machine`, `harness`, `kinds`, `source_projects`) were rejected instead
+  of treated as no filter, session evidence respected hard source/time
+  filters, equal-rank evidence ordering was made deterministic, and
+  per-parent caps no longer underfilled the requested limit. Legacy
+  `global=true` page mode remained FTS-only; hybrid retrieval with
+  session evidence required `unit="passage"` (#49).
+
 ### Changed
 
 - Correct macOS service commands to use the shipped `com.sessionmunch.server`
