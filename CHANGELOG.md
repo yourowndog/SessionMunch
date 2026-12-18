@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added derived normalized error fingerprints: error-like session events
+  carried a deterministic `error_fingerprint` (timestamps, PIDs, hex
+  addresses, and absolute paths normalized; MIME types and relative
+  paths preserved) as navigation metadata, without changing exact event
+  identity or content. No migration or backfill (#50).
+
 ### Fixed
 
 - Fixed global hybrid retrieval hard filters: empty filter lists
