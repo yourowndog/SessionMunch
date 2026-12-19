@@ -15,7 +15,7 @@ const transport = createTransport({
 });
 
 function convKey(provider, conversationId) {
-  if (provider !== "claude" && provider !== "chatgpt") return null;
+  if (provider !== "claude" && provider !== "chatgpt" && provider !== "gemini") return null;
   if (typeof conversationId !== "string" || !UUID_RE.test(conversationId)) return null;
   return `${provider}:${conversationId.toLowerCase()}`;
 }

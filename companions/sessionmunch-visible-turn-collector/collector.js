@@ -27,8 +27,8 @@
 
   function createCollector(profile, options) {
     const provider = options && options.provider;
-    if (provider !== "chatgpt" && provider !== "claude") {
-      throw new Error("options.provider must be chatgpt or claude");
+    if (provider !== "chatgpt" && provider !== "claude" && provider !== "gemini") {
+      throw new Error("options.provider must be chatgpt, claude, or gemini");
     }
     if (typeof profile.conversationIdPattern !== "string") {
       throw new Error("profile.conversationIdPattern must be a string");

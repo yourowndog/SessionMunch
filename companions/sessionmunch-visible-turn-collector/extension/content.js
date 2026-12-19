@@ -10,6 +10,7 @@
     let provider = null;
     if (host === "claude.ai" || (isLoopbackTest && location.pathname.startsWith("/chat/"))) provider = "claude";
     else if (host === "chatgpt.com" || (isLoopbackTest && location.pathname.startsWith("/c/"))) provider = "chatgpt";
+    else if (host === "gemini.google.com" || (isLoopbackTest && location.pathname.startsWith("/app/"))) provider = "gemini";
     if (!provider) return null;
     const profile = PROFILES[provider];
     const match = (profile.pathOnly ? location.pathname : location.href).match(new RegExp(profile.conversationIdPattern));

@@ -274,7 +274,7 @@ fn uuid(value: &str) -> Option<String> {
 }
 
 fn provider_ok(p: &str) -> bool {
-    matches!(p, "chatgpt" | "claude")
+    matches!(p, "chatgpt" | "claude" | "gemini")
 }
 
 fn role(r: &str) -> Option<&'static str> {
@@ -455,7 +455,7 @@ pub fn enroll_with_provisional(
     provisional: bool,
 ) -> Result<()> {
     if !provider_ok(provider) {
-        bail!("provider must be chatgpt or claude");
+        bail!("provider must be chatgpt, claude, or gemini");
     }
     let id = uuid(conversation_id).context("conversation must be a UUID")?;
     ensure_private_dir(root)?;
