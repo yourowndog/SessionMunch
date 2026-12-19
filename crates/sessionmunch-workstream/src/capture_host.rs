@@ -273,6 +273,21 @@ fn uuid(value: &str) -> Option<String> {
     Uuid::parse_str(value).ok().map(|u| u.to_string())
 }
 
+fn conversation_id_for_provider(provider: &str, value: &str) -> Option<String> {
+    if provider == "gemini" {
+        if value.is_empty()
+            || value.len() > 128
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+        return Some(value.to_string());
+    }
+    uuid(value)
+}
+
 fn provider_ok(p: &str) -> bool {
     matches!(p, "chatgpt" | "claude" | "gemini")
 }
@@ -457,7 +472,8 @@ pub fn enroll_with_provisional(
     if !provider_ok(provider) {
         bail!("provider must be chatgpt, claude, or gemini");
     }
-    let id = uuid(conversation_id).context("conversation must be a UUID")?;
+    let id = conversation_id_for_provider(provider, conversation_id)
+        .context("invalid conversation id for provider")?;
     ensure_private_dir(root)?;
     let path = enrollment_path(root);
     let mut list = match private_file_len(&path)? {
@@ -626,7 +642,7 @@ impl CaptureHost {
                 provisional: false,
             };
         }
-        let Some(conversation) = uuid(conversation_id) else {
+        let Some(conversation) = conversation_id_for_provider(provider, conversation_id) else {
             return Outbound::Enrollment {
                 seq,
                 enrolled: false,
@@ -645,7 +661,7 @@ impl CaptureHost {
         if !provider_ok(&r.provider) {
             return Self::nack(seq, "invalid");
         }
-        let Some(conversation) = uuid(&r.conversation_id) else {
+        let Some(conversation) = conversation_id_for_provider(&r.provider, &r.conversation_id) else {
             return Self::nack(seq, "invalid");
         };
         if !surface_ok(r.surface.as_deref())
@@ -695,7 +711,7 @@ impl CaptureHost {
             return Self::nack(seq, "invalid");
         }
         let (Some(conversation), Some(observation), Some(epoch)) = (
-            uuid(&r.conversation_id),
+            conversation_id_for_provider(&r.provider, &r.conversation_id),
             uuid(&r.observation_id),
             uuid(&r.session_epoch),
         ) else {
@@ -759,7 +775,7 @@ impl CaptureHost {
         let reason_ok = !reason.is_empty()
             && reason.len() <= 32
             && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        let Some(conversation) = uuid(conversation_id) else {
+        let Some(conversation) = conversation_id_for_provider(provider, conversation_id) else {
             return Self::nack(seq, "invalid");
         };
         if !provider_ok(provider) || !reason_ok || !timestamp_ok(observed_at) {

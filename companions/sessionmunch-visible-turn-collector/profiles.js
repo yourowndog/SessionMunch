@@ -51,7 +51,7 @@ globalThis.__sessionmunchProfiles = {
     authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)
   },
   gemini: {
-    conversationIdPattern: "^/app/([0-9a-fA-F-]{36})/?$",
+    conversationIdPattern: "^/(?:u/\\d+/)?app/([A-Za-z0-9_-]+)/?$",
     pathOnly: true,
     roleSelectors: {
       user: "user-query .query-text",
