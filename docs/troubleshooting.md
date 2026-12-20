@@ -10,12 +10,11 @@ When agents fail to recall prior decisions or commands fail to connect, this gui
 # 1. Check if the SessionMunch server is active and listening
 sessionmunch status
 
-# 2. Check health endpoint via curl
-curl -i http://127.0.0.1:49374/health
-
-# 3. Verify SQLite and Markdown integrity
+# 2. Verify SQLite and Markdown integrity
 sessionmunch --data-dir ~/.local/share/sessionmunch lint
 ```
+
+`sessionmunch status` queries the configured auth-aware status endpoint (`GET /admin/status`, per `crates/sessionmunch-cli/src/commands/status.rs` and the route in `crates/sessionmunch-mcp/src/admin.rs`). Connection refusal means the server is not reachable: check the process, bind address, and logs. The status output reports data/index signals (counts, derived index rows, storage figures, ingest and provider health).
 
 ---
 
