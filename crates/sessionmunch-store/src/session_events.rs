@@ -24,6 +24,28 @@ use crate::StoreResult;
 /// before durable persistence.
 const SESSION_EVENT_CONTENT_MAX_BYTES: usize = 16 * 1024;
 
+/// Navigation-only derived metadata; identity and content remain untouched.
+fn with_error_fingerprint(metadata: &serde_json::Value, content: &str) -> serde_json::Value {
+    if metadata.is_null() && !sessionmunch_core::error_fingerprint::is_error_like(content) {
+        return metadata.clone();
+    }
+    let mut metadata = if metadata.is_null() {
+        serde_json::json!({})
+    } else {
+        metadata.clone()
+    };
+    if let (Some(object), Some(fingerprint)) = (
+        metadata.as_object_mut(),
+        sessionmunch_core::error_fingerprint::error_fingerprint(content),
+    ) {
+        object.insert(
+            "error_fingerprint".into(),
+            serde_json::Value::String(fingerprint),
+        );
+    }
+    metadata
+}
+
 /// Begin a session row, writing harness (the `agent_kind` free-text column)
 /// and any optional provenance the caller can supply.
 ///
@@ -123,7 +145,7 @@ pub(crate) fn append_session_events(
                 event.role,
                 content,
                 event.occurred_at,
-                serde_json::to_string(&event.metadata)?,
+                serde_json::to_string(&with_error_fingerprint(&event.metadata, &content))?,
                 event.source.as_str(),
                 Timestamp::now().as_microsecond(),
             ],
@@ -183,6 +205,7 @@ pub(crate) fn mirror_observation(
         "extension": obs.extension,
         "source_event": obs.source_event,
     });
+    let metadata = with_error_fingerprint(&metadata, &content);
     conn.execute(
         "INSERT OR IGNORE INTO session_events( \
              session_id, sequence, event_id, kind, role, content, \

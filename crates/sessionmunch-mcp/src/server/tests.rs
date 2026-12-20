@@ -8818,3 +8818,66 @@ async fn memory_query_is_backward_compatible_when_evidence_is_empty() {
 }
 
 // ---- end session-evidence field tests ----
+
+#[tokio::test]
+async fn empty_global_allowlists_never_fall_through_to_unfiltered_page_search() {
+    let (_tmp, _store, server, _ws, _proj) = setup_server().await;
+    for unit in [Some(QueryUnit::Page), Some(QueryUnit::Passage)] {
+        for field in ["machine", "harness", "kinds", "source_projects"] {
+            let mut args = global_passage_args("needle", unit, None, None);
+            match field {
+                "machine" => args.machine = Some(Vec::new()),
+                "harness" => args.harness = Some(Vec::new()),
+                "kinds" => args.kinds = Some(Vec::new()),
+                _ => args.source_projects = Some(Vec::new()),
+            }
+            assert!(
+                server
+                    .memory_query(Parameters(args), test_optional_parts())
+                    .await
+                    .is_err(),
+                "empty {field} must fail in {unit:?} mode"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn global_session_evidence_equal_rank_has_stable_parent_order() {
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let mut ids = Vec::new();
+    for event_id in ["evt:tie-a", "evt:tie-b", "evt:tie-c"] {
+        ids.push(
+            seed_session_with_event(&store, ws, proj, None, event_id, "equalrankneedle").await,
+        );
+    }
+    let mut sorted = ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+    sorted.sort();
+    for _ in 0..4 {
+        let value = call_tool_json(
+            server
+                .memory_query(
+                    Parameters(global_passage_args(
+                        "equalrankneedle",
+                        Some(QueryUnit::Passage),
+                        None,
+                        None,
+                    )),
+                    test_optional_parts(),
+                )
+                .await
+                .unwrap(),
+        );
+        let evidence = value["session_evidence"]
+            .as_array()
+            .expect("three session evidence hits");
+        let actual: Vec<_> = evidence
+            .iter()
+            .map(|h| h["session_id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            actual, sorted,
+            "equal-ranked session parents require stable id ordering"
+        );
+    }
+}

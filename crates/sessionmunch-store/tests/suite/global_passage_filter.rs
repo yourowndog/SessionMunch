@@ -458,10 +458,10 @@ async fn per_page_cap_prevents_one_page_from_flooding() {
 async fn global_parent_cap_can_fill_slots_from_lower_ranked_pages() {
     let (_tmp, store) = make_store();
     let (ws, proj) = make_scope(&store, "diversity-ws", "diversity-p").await;
-    // One parent with six highly relevant passages and a second parent with
+    // One parent with twenty highly relevant passages and a second parent with
     // a weaker but still relevant passage. The cap must not consume the
     // retrieval budget before the second parent has a chance to contribute.
-    let flood = (0..6)
+    let flood = (0..20)
         .map(|i| {
             format!(
                 "# Section {i}\n\n{}unique marker {i}.\n\n",
@@ -550,5 +550,91 @@ async fn global_result_order_is_stable_across_calls() {
     assert_eq!(
         order, order2,
         "tied/rank order must be deterministic across identical queries"
+    );
+}
+
+/// Reproducible old-global-FTS vs global-passage retrieval microbenchmark.
+/// Run with `cargo test -p sessionmunch-store benchmark_old_fts_vs_global_passages -- --ignored --nocapture`.
+/// In-memory fixture uses one flood page with 20 sections plus one independently
+/// relevant page; lexical-only hybrid measures the no-embedder lower bound.
+#[tokio::test]
+#[ignore = "explicit comparison benchmark"]
+async fn benchmark_old_fts_vs_global_passages() {
+    let (_tmp, store) = make_store();
+    let (ws, proj) = make_scope(&store, "bench-ws", "bench-p").await;
+    let flood = (0..20)
+        .map(|i| format!("# Section {i}\n\n{}\n\n", "benchmarkneedle ".repeat(40)))
+        .collect::<String>();
+    store
+        .writer
+        .upsert_page(make_page(ws, proj, "notes/flood.md", &flood, json!({})))
+        .await
+        .unwrap();
+    store
+        .writer
+        .upsert_page(make_page(
+            ws,
+            proj,
+            "notes/other.md",
+            "# Answer\n\nbenchmarkneedle unrelated context",
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let mut old_times = Vec::new();
+    let mut new_times = Vec::new();
+    let mut old_paths = Vec::new();
+    let mut new_paths = Vec::new();
+    for _ in 0..31 {
+        let start = std::time::Instant::now();
+        let old = store
+            .reader
+            .search_pages("benchmarkneedle".into(), 4)
+            .await
+            .unwrap();
+        old_times.push(start.elapsed().as_micros());
+        old_paths = old.iter().map(|h| h.path.as_str().to_string()).collect();
+        let start = std::time::Instant::now();
+        let new = store
+            .reader
+            .search_passages_hybrid_global(
+                GlobalPassageFilter::default(),
+                "benchmarkneedle".into(),
+                None,
+                "test".into(),
+                "model".into(),
+                768,
+                4,
+            )
+            .await
+            .unwrap();
+        new_times.push(start.elapsed().as_micros());
+        new_paths = new
+            .iter()
+            .map(|h| h.page_path.as_str().to_string())
+            .collect();
+    }
+    old_times.sort_unstable();
+    new_times.sort_unstable();
+    assert_eq!(old_paths.len(), 2);
+    assert_eq!(new_paths.len(), 4);
+    assert_eq!(
+        new_paths
+            .iter()
+            .filter(|p| p.as_str() == "notes/flood.md")
+            .count(),
+        3
+    );
+    assert!(new_paths.contains(&"notes/other.md".to_string()));
+    println!(
+        "old_global_fts: median_us={} hits={} unique_parents={} paths={old_paths:?}",
+        old_times[15],
+        old_paths.len(),
+        old_paths.len()
+    );
+    println!(
+        "global_passages_lexical: median_us={} hits={} unique_parents=2 paths={new_paths:?}",
+        new_times[15],
+        new_paths.len()
     );
 }

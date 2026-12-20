@@ -714,41 +714,45 @@ impl ReaderPool {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        // Overfetch within a bounded budget before the per-parent cap. Taking
-        // only `limit` candidates can leave otherwise relevant pages invisible
-        // when one parent occupies the leading positions. No guarantee is made
-        // that a bounded stream can fill every slot in a pathological corpus.
-        let stream_limit = if limit <= GLOBAL_MAX_PASSAGES_PER_PAGE {
-            limit
-        } else {
-            limit
-                .saturating_mul(GLOBAL_MAX_PASSAGES_PER_PAGE)
-                .min(limit.saturating_add(300))
-        };
+        let mut stream_limit = limit.max(GLOBAL_MAX_PASSAGES_PER_PAGE);
         let fts_query = prepare_fts5_query(&query);
-        let lexical = if fts_query.is_empty() {
-            Vec::new()
-        } else {
-            self.search_passages_lexical_global(filter.clone(), fts_query, stream_limit)
-                .await?
-        };
-        let dense = if let Some(vec) = query_vector {
-            Some(
-                self.search_passages_dense_global(
-                    filter.clone(),
-                    vec,
-                    provider.clone(),
-                    model.clone(),
-                    dim,
-                    stream_limit,
+        loop {
+            let lexical = if fts_query.is_empty() {
+                Vec::new()
+            } else {
+                self.search_passages_lexical_global(filter.clone(), fts_query.clone(), stream_limit)
+                    .await?
+            };
+            let lexical_exhausted = lexical.len() < stream_limit;
+            let dense = if let Some(vec) = &query_vector {
+                Some(
+                    self.search_passages_dense_global(
+                        filter.clone(),
+                        vec.clone(),
+                        provider.clone(),
+                        model.clone(),
+                        dim,
+                        stream_limit,
+                    )
+                    .await?,
                 )
-                .await?,
-            )
-        } else {
-            None
-        };
-        let fused = rrf_fuse(lexical, dense, stream_limit);
-        Ok(cap_passages_per_page(fused, limit))
+            } else {
+                None
+            };
+            let dense_exhausted = dense.as_ref().is_none_or(|hits| hits.len() < stream_limit);
+            let capped = cap_passages_per_page(
+                rrf_fuse(lexical, dense, stream_limit.saturating_mul(2)),
+                limit,
+            );
+            if capped.len() >= limit || (lexical_exhausted && dense_exhausted) {
+                return Ok(capped);
+            }
+            let next = stream_limit.saturating_mul(2);
+            if next == stream_limit {
+                return Ok(capped);
+            }
+            stream_limit = next;
+        }
     }
 
     pub(super) async fn search_page_candidates_for_project(
