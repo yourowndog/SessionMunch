@@ -187,12 +187,33 @@ impl ArtifactClient {
             url: url.clone(),
             message: format!("fetch {url}: {e}"),
         };
-        let response = builder.send().await.map_err(transport)?;
+        let mut response = builder.send().await.map_err(transport)?;
         let status = response.status().as_u16();
         if status == 404 {
             return Ok(None);
         }
-        let body = response.bytes().await.map_err(transport)?;
+        if status == 200
+            && response
+                .content_length()
+                .is_some_and(|n| n > ARTIFACT_UPLOAD_BYTE_CAP as u64)
+        {
+            return Err(ArtifactClientError::Integrity {
+                status,
+                message: "artifact exceeds upload byte cap".into(),
+            });
+        }
+        // Do not trust Content-Length (or an absent header). Bound the
+        // download in memory while still hashing the entire accepted body.
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(&transport)? {
+            if body.len().saturating_add(chunk.len()) > ARTIFACT_UPLOAD_BYTE_CAP {
+                return Err(ArtifactClientError::Integrity {
+                    status,
+                    message: "artifact exceeds upload byte cap".into(),
+                });
+            }
+            body.extend_from_slice(&chunk);
+        }
         let message = || String::from_utf8_lossy(&body).chars().take(512).collect();
         match status {
             200 => {

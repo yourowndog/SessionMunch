@@ -384,6 +384,35 @@ impl ArtifactStore {
         self.write_link(digest, provenance)
     }
 
+    /// Whether the artifact registry links the exact session/event/digest
+    /// tuple — the trusted, non-spoofable proof that an event may claim this
+    /// artifact provenance.
+    ///
+    /// Direct batch ingress cannot be trusted to echo provenance it was never
+    /// given; this check is the link between a ledger event's claimed
+    /// `artifact_sha256` and the artifact-upload provenance.
+    #[must_use]
+    pub fn artifact_link_matches(&self, session_id: &str, event_id: &str, digest: &str) -> bool {
+        let Some(registry) = self.registry.as_deref() else {
+            return false;
+        };
+        let Ok(conn) = Connection::open(registry) else {
+            return false;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT 1 FROM artifact_provenance WHERE sha256 = ?1 AND session_id = ?2 AND event_id = ?3",
+        ) else {
+            return false;
+        };
+        let rows = stmt.query_map(params![digest, session_id, event_id], |row| {
+            row.get::<_, i64>(0)
+        });
+        match rows {
+            Ok(mut iter) => iter.any(|row| row.map(|v| v == 1).unwrap_or(false)),
+            Err(_) => false,
+        }
+    }
+
     fn write_link(&self, digest: &str, provenance: &ArtifactProvenance) -> anyhow::Result<()> {
         let registry = self
             .registry

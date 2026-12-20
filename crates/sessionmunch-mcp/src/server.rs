@@ -266,6 +266,8 @@ pub struct SessionMunchServer {
     /// default, and every deployment that never sets the flag — means a nested
     /// slot path is an ordinary shared page, so both stay exactly as they were.
     per_user_slots: bool,
+    /// Explicit authenticated Hub; None disables artifact reads.
+    artifact_client: Option<Arc<sessionmunch_workstream::ArtifactClient>>,
     // Read by the `#[tool_handler]` macro expansion; rustc's dead-code
     // analysis can't see that, so the lint must be allowed explicitly.
     #[allow(dead_code)]
@@ -485,8 +487,34 @@ impl SessionMunchServer {
             access_bump_seen: Arc::new(Mutex::new(HashMap::new())),
             trusted_proxy_identity: false,
             per_user_slots: false,
+            artifact_client: None,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Enable artifact reads with an explicitly configured Hub credential.
+    #[must_use]
+    pub fn with_artifact_hub(mut self, url: &str, token: &str) -> Self {
+        // Check the parsed destination, never a spoofable URL prefix.
+        let secure = reqwest::Url::parse(url).is_ok_and(|parsed| {
+            parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+                && parsed.path() == "/"
+                && match parsed.scheme() {
+                    "https" => parsed.host().is_some(),
+                    "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "::1" | "localhost")),
+                    _ => false,
+                }
+        });
+        if secure && !token.trim().is_empty() {
+            self.artifact_client = Some(Arc::new(sessionmunch_workstream::ArtifactClient::new(
+                url,
+                Some(token.to_owned()),
+            )));
+        }
+        self
     }
 
     /// Declare that a trusted proxy may assert end-user identities — mirror of
@@ -2738,7 +2766,7 @@ impl SessionMunchServer {
         `limit`/`offset` (default 50, max 200) and returns `total`, so loop on \
         `offset` to read more. `order` is `asc` (capture order) or `desc`; \
         `kinds` and `query` narrow the rows; `body_max_chars` (default 4000) \
-        caps each body with a visible truncation marker. A `handle` \n        (`session:<uuid>`) from query/search can select `view=digest` \n        (deterministic bounded evidence) or `view=timeline` (ascending \n        ledger events, 20 rows and 2000 chars each), paged by \n        `after_sequence`, or `view=neighbors` with `center_sequence` from the hit (five events on either side). These views require home scope and owner. \
+        caps each body with a visible truncation marker. A `handle` \n        (`session:<uuid>`) from query/search can select `view=digest` \n        (deterministic bounded evidence) or `view=timeline` (ascending \n        ledger events, 20 rows and 2000 chars each), paged by \n        `after_sequence`, or `view=neighbors` with `center_sequence` from the hit (five events on either side). `view=artifact` reads a verified imported event by `artifact_sequence` or returned `artifact:<session>:<sequence>:<sha256>` handle; returns bounded base64 and truncation metadata. These views require home scope and owner. \
         Only rows that landed \
         in the resolved project are returned; `elided_other_scope` counts rows \
         the same session left in another project. Follow the client-aware \
@@ -2762,10 +2790,34 @@ impl SessionMunchServer {
             &crate::actor::actor_from_parts(&parts),
         );
 
+        let mut args = args;
+        if let Some(raw) = args
+            .handle
+            .as_deref()
+            .and_then(|h| h.strip_prefix("artifact:"))
+        {
+            let fields: Vec<_> = raw.split(':').collect();
+            if args.view.as_deref() != Some("artifact")
+                || fields.len() != 3
+                || args.artifact_sequence.is_some()
+                || args.artifact_sha256.is_some()
+            {
+                return Err(McpError::invalid_params("invalid artifact handle", None));
+            }
+            let sequence = fields[1]
+                .parse::<i64>()
+                .map_err(|_| McpError::invalid_params("invalid artifact handle", None))?;
+            args.artifact_sequence = Some(sequence);
+            args.artifact_sha256 = Some(fields[2].to_owned());
+            args.handle = Some(format!("session:{}", fields[0]));
+        }
         let view = args.view.as_deref().unwrap_or("observations");
-        if !matches!(view, "observations" | "digest" | "timeline" | "neighbors") {
+        if !matches!(
+            view,
+            "observations" | "digest" | "timeline" | "neighbors" | "artifact"
+        ) {
             return Err(McpError::invalid_params(
-                "view must be observations, digest, timeline, or neighbors",
+                "view must be observations, digest, timeline, neighbors, or artifact",
                 None,
             ));
         }
@@ -2780,6 +2832,16 @@ impl SessionMunchServer {
         {
             return Err(McpError::invalid_params(
                 "center_sequence must be positive and requires view=neighbors",
+                None,
+            ));
+        }
+        if (view == "artifact") != args.artifact_sequence.is_some()
+            || args.artifact_sequence.is_some_and(|sequence| sequence < 1)
+            || (view != "artifact"
+                && (args.artifact_sha256.is_some() || args.artifact_max_bytes.is_some()))
+        {
+            return Err(McpError::invalid_params(
+                "artifact_sequence must be positive and requires view=artifact",
                 None,
             ));
         }
@@ -2921,6 +2983,49 @@ impl SessionMunchServer {
                 "session not found in resolved home scope",
                 None,
             ));
+        }
+        if view == "artifact" {
+            let sequence = args.artifact_sequence.expect("validated above");
+            let (digest, _event_id) = self
+                .reader
+                .scoped_artifact_digest(
+                    session.session_id,
+                    sequence,
+                    ws,
+                    proj,
+                    sessionmunch_core::OwnerFilter::for_actor_context(
+                        &crate::actor::actor_from_parts(&parts),
+                    ),
+                )
+                .await
+                .map_err(|_| McpError::internal_error("artifact unavailable", None))?
+                .ok_or_else(|| McpError::invalid_params("artifact unavailable", None))?;
+            if args
+                .artifact_sha256
+                .as_deref()
+                .is_some_and(|expected| expected != digest)
+            {
+                return Err(McpError::invalid_params("artifact unavailable", None));
+            }
+            let client = self
+                .artifact_client
+                .as_ref()
+                .ok_or_else(|| McpError::invalid_params("artifact hub not configured", None))?;
+            // Hub verifies the full SHA-256; never expose upstream error bodies or URLs.
+            let bytes = client
+                .download(&digest)
+                .await
+                .map_err(|_| McpError::internal_error("artifact unavailable", None))?
+                .ok_or_else(|| McpError::invalid_params("artifact unavailable", None))?;
+            let cap = args.artifact_max_bytes.unwrap_or(4096).clamp(1, 16_384);
+            use base64::Engine as _;
+            return ok_json(&serde_json::json!({
+                "handle": format!("artifact:{}:{sequence}:{digest}", session.session_id),
+                "sha256": digest, "sequence": sequence,
+                "encoding": "base64", "content_base64": base64::engine::general_purpose::STANDARD.encode(&bytes[..bytes.len().min(cap)]),
+                "total_bytes": bytes.len(), "returned_bytes": bytes.len().min(cap),
+                "truncated": bytes.len() > cap, "max_bytes": cap,
+            }));
         }
         if view == "digest" {
             let digest = self

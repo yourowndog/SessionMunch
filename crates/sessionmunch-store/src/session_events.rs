@@ -839,3 +839,59 @@ pub(crate) fn list_session_event_neighbors(
     });
     Ok(events)
 }
+
+/// Resolve imported artifact provenance only for the exact event, home and strict owner.
+pub(crate) fn scoped_artifact_digest(
+    conn: &Connection,
+    session_id: &SessionId,
+    sequence: i64,
+    ws: &WorkspaceId,
+    proj: &ProjectId,
+    owner: &OwnerFilter,
+) -> StoreResult<Option<(String, String)>> {
+    let row: Option<(Option<String>, String, String, String, String)> = conn.query_row(
+        "SELECT s.actor_user, e.source, e.metadata_json, e.content, e.event_id FROM sessions s JOIN session_events e ON e.session_id = s.id WHERE s.id = ?1 AND s.workspace_id = ?2 AND s.project_id = ?3 AND e.sequence = ?4",
+        params![session_id.as_bytes(), ws.as_bytes(), proj.as_bytes(), sequence],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    ).optional()?;
+    let Some((actor, source, metadata, content, event_id)) = row else {
+        return Ok(None);
+    };
+    let admitted = match owner {
+        OwnerFilter::Any => true,
+        OwnerFilter::Unattributed => actor.is_none(),
+        OwnerFilter::User(user) => actor.as_deref() == Some(user.as_str()),
+    };
+    if !admitted || source != "import" {
+        return Ok(None);
+    }
+    let Ok(metadata) = serde_json::from_str::<serde_json::Value>(&metadata) else {
+        return Ok(None);
+    };
+    let Some(digest) = metadata
+        .get("artifact_sha256")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(None);
+    };
+    if metadata.get("artifact_import_v1") != Some(&serde_json::Value::Bool(true))
+        || !content.contains("bytes omitted; full payload in artifact]")
+        || metadata
+            .get("byte_len")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            <= SESSION_EVENT_CONTENT_MAX_BYTES as u64
+        || digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || metadata
+            .get("byte_len")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            == 0
+    {
+        return Ok(None);
+    }
+    Ok(Some((digest.to_owned(), event_id)))
+}

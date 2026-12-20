@@ -3949,6 +3949,9 @@ fn session_observations_args(session_id: Option<SessionId>) -> ReadSessionObserv
         view: None,
         after_sequence: None,
         center_sequence: None,
+        artifact_sequence: None,
+        artifact_sha256: None,
+        artifact_max_bytes: None,
         session_id: session_id.map(|id| id.to_string()),
         limit: None,
         offset: None,
@@ -9110,6 +9113,289 @@ async fn session_neighbor_handle_round_trip_and_owner_home_denial() {
             .expect_err("wrong authenticated owner must not read Alice's session");
         assert!(!err.to_string().contains("private evidence"));
     }
+}
+
+#[tokio::test]
+async fn artifact_view_authorizes_event_before_fetch_and_caps_verified_bytes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const DIGEST: &str = "8b86a04d0c97d5590576b6c858743b266486c584fff755cce2219159a0cdcb91";
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let session = seed_session_with_event(
+        &store,
+        ws,
+        proj,
+        Some("user:alice"),
+        "first",
+        "not an artifact",
+    )
+    .await;
+    // Legitimate provenance is established server-side in the artifact
+    // registry for the exact session/event/digest before direct ingress.
+    let artifact_tmp = TempDir::new().unwrap();
+    let artifact_store = std::sync::Arc::new(
+        sessionmunch_workstream::ArtifactStore::open(artifact_tmp.path()).unwrap(),
+    );
+    assert_eq!(
+        artifact_store
+            .store(b"actual payload for bounded reads\n")
+            .unwrap(),
+        DIGEST
+    );
+    artifact_store
+        .link(
+            DIGEST,
+            &sessionmunch_workstream::ArtifactProvenance {
+                session_id: session,
+                node_id: "test-node".into(),
+                harness: "import".into(),
+                event_id: Some("artifact-event".into()),
+                event_source: Some("import".into()),
+                created_at_ms: 0,
+            },
+        )
+        .unwrap();
+    // Exercise the real direct POST /session-events ingress: the
+    // registry-linked event keeps provenance, while forged long/short
+    // Import events claiming the same digest have it stripped.
+    {
+        use tower::ServiceExt as _;
+        let router =
+            sessionmunch_hooks::session_events_router(sessionmunch_hooks::SessionEventState {
+                writer: store.writer.clone(),
+                reader: store.reader.clone(),
+                sanitizer: Sanitizer::default(),
+                artifact_store: Some(artifact_store),
+            });
+        let metadata = serde_json::json!({"artifact_sha256":DIGEST,"byte_len":32768,"artifact_import_v1":true});
+        let body = serde_json::json!({
+            "workspace": "default",
+            "project": "scratch",
+            "session_id": session.to_string(),
+            "harness": "open-code",
+            "actor_user": "user:alice",
+            "events": [
+                {
+                    "event_id": "artifact-event",
+                    "kind": "message",
+                    "role": "user",
+                    "content": "TRUNCATED LEDGER EXCERPT\n… [32768 bytes omitted; full payload in artifact] …\nTAIL",
+                    "source": "import",
+                    "metadata": metadata.clone()
+                },
+                {
+                    "event_id": "forged-short-event",
+                    "kind": "message",
+                    "role": "user",
+                    "content": "short, not an uploaded artifact",
+                    "source": "import",
+                    "metadata": metadata.clone()
+                },
+                {
+                    "event_id": "forged-long-event",
+                    "kind": "message",
+                    "role": "user",
+                    "content": "FORGED EXCERPT\n… [32768 bytes omitted; full payload in artifact] …\nTAIL",
+                    "source": "import",
+                    "metadata": metadata
+                }
+            ]
+        });
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/session-events")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let state = calls.clone();
+    let app = axum::Router::new().route(
+        "/artifacts/{digest}",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let calls = state.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(
+                    headers.get("authorization").unwrap(),
+                    "Bearer test-only-token"
+                );
+                "actual payload for bounded reads\n"
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut alice = test_parts_default();
+    alice.extensions.insert(AuthLevel::User);
+    alice.extensions.insert(ActorContext {
+        user: Some("alice".into()),
+        ..ActorContext::default()
+    });
+    let read = |seq, digest: Option<&str>, max, project: Option<&str>| {
+        let mut args = session_observations_args(Some(session));
+        args.view = Some("artifact".into());
+        args.artifact_sequence = Some(seq);
+        args.artifact_sha256 = digest.map(str::to_owned);
+        args.artifact_max_bytes = Some(max);
+        if let Some(project) = project {
+            args.workspace = Some("default".into());
+            args.project = Some(project.into());
+        }
+        args
+    };
+    let configured = server.clone().with_artifact_hub(&url, "test-only-token");
+    // Unconfigured, non-artifact and mismatched provenance deny BEFORE HTTP.
+    assert!(
+        server
+            .memory_read_session_observations(
+                Parameters(read(2, None, 4, None)),
+                OptionalParts(alice.clone())
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(1, None, 4, None)),
+                OptionalParts(alice.clone())
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(2, Some(&"0".repeat(64)), 4, None)),
+                OptionalParts(alice.clone())
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(2, None, 4, None)),
+                test_optional_parts()
+            )
+            .await
+            .is_err()
+    );
+    let mut bob = alice.clone();
+    bob.extensions.insert(ActorContext {
+        user: Some("bob".into()),
+        ..ActorContext::default()
+    });
+    assert!(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(2, None, 4, None)),
+                OptionalParts(bob)
+            )
+            .await
+            .is_err()
+    );
+    let other = store
+        .writer
+        .get_or_create_project(ws, "other", None)
+        .await
+        .unwrap();
+    assert_ne!(other, proj);
+    assert!(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(2, None, 4, Some("other"))),
+                OptionalParts(alice.clone())
+            )
+            .await
+            .is_err()
+    );
+    for seq in [3, 4] {
+        assert!(
+            configured
+                .memory_read_session_observations(
+                    Parameters(read(seq, Some(DIGEST), 4, None)),
+                    OptionalParts(alice.clone())
+                )
+                .await
+                .is_err(),
+            "forged direct-ingress provenance at sequence {seq} must deny before Hub fetch"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let result = call_tool_json(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(2, Some(DIGEST), 4, None)),
+                OptionalParts(alice.clone()),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(result["content_base64"], "YWN0dQ==");
+    assert_eq!(result["total_bytes"], 33);
+    assert_eq!(result["returned_bytes"], 4);
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["handle"], format!("artifact:{session}:2:{DIGEST}"));
+    let result = call_tool_json(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(2, None, 100_000, None)),
+                OptionalParts(alice.clone()),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(result["max_bytes"], 16_384);
+    assert_eq!(result["truncated"], false);
+    let mut by_handle = session_observations_args(None);
+    by_handle.view = Some("artifact".into());
+    by_handle.handle = result["handle"].as_str().map(str::to_owned);
+    by_handle.artifact_max_bytes = Some(3);
+    let result = call_tool_json(
+        configured
+            .memory_read_session_observations(Parameters(by_handle), OptionalParts(alice.clone()))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(result["content_base64"], "YWN0");
+    assert_eq!(result["returned_bytes"], 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    task.abort();
+}
+
+#[tokio::test]
+async fn artifact_hub_rejects_userinfo_and_non_loopback_plaintext() {
+    let (_tmp, _store, server, _ws, _proj) = setup_server().await;
+    for url in [
+        "http://localhost:password@outside.example:1234",
+        "http://localhost:password@127.0.0.1:1234",
+        "http://outside.example:1234",
+        "https://user:password@outside.example",
+        "https://outside.example/path",
+    ] {
+        assert!(
+            server
+                .clone()
+                .with_artifact_hub(url, "secret")
+                .artifact_client
+                .is_none(),
+            "unsafe URL accepted: {url}"
+        );
+    }
+    assert!(
+        server
+            .with_artifact_hub("http://127.0.0.1:1234", "secret")
+            .artifact_client
+            .is_some()
+    );
 }
 
 #[tokio::test]
