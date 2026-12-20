@@ -9257,6 +9257,16 @@ async fn artifact_view_authorizes_event_before_fetch_and_caps_verified_bytes() {
             .await
             .is_err()
     );
+    assert!(
+        configured
+            .memory_read_session_observations(
+                Parameters(read(3, Some(DIGEST), 4, None)),
+                OptionalParts(alice.clone())
+            )
+            .await
+            .is_err(),
+        "forged short-event provenance must deny before Hub fetch"
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let result = call_tool_json(
         configured
