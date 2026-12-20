@@ -1,0 +1,276 @@
+{
+  "version": "jev-real-query-v1",
+  "source": "Sam actual questions 2026-12-19/20, candidates authored fixture, baseline order authored",
+  "cases": [
+    {
+      "id": "ralph-loop",
+      "query": "have we implemented any ralph loop decomposer artifact success chunks",
+      "expected_id": "ralph-decomposer",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "History import",
+          "snippet": "snapshot"
+        },
+        {
+          "id": "ralph-decomposer",
+          "title": "Ralph decomposer artifact success",
+          "snippet": "decompose thorough chunks artifact creation completion conditions subagents"
+        },
+        {
+          "id": "dist-2",
+          "title": "Scoped provenance",
+          "snippet": "authorization"
+        },
+        {
+          "id": "dist-3",
+          "title": "Baseline eval",
+          "snippet": "measuring"
+        }
+      ]
+    },
+    {
+      "id": "deepseek-stress",
+      "query": "deepseek stress test real work until it breaks failure telemetry fallback",
+      "expected_id": "deepseek-stress",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "Deadband responsive",
+          "snippet": "animation"
+        },
+        {
+          "id": "dist-2",
+          "title": "Email direction",
+          "snippet": "principal"
+        },
+        {
+          "id": "deepseek-stress",
+          "title": "DeepSeek stress failure telemetry",
+          "snippet": "real work breaks budget exhaustion fallback recorded"
+        },
+        {
+          "id": "dist-3",
+          "title": "Scoped provenance",
+          "snippet": "authorization"
+        }
+      ]
+    },
+    {
+      "id": "jev-live",
+      "query": "jev reranker paid endpoint live prod measuring",
+      "expected_id": "jev-provider-free",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "History import",
+          "snippet": "snapshot"
+        },
+        {
+          "id": "dist-2",
+          "title": "Failure telemetry",
+          "snippet": "fallback"
+        },
+        {
+          "id": "dist-3",
+          "title": "Scoped provenance",
+          "snippet": "authorization"
+        },
+        {
+          "id": "jev-provider-free",
+          "title": "JEV provider-free reranker",
+          "snippet": "no paid endpoint not live prod measuring baseline eval"
+        }
+      ]
+    },
+    {
+      "id": "watch-gyro",
+      "query": "gyro animation compass accelerometer heading still deadband watch",
+      "expected_id": "watch-gyro",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "Baseline eval",
+          "snippet": "measuring"
+        },
+        {
+          "id": "watch-gyro",
+          "title": "Watch gyro compass heading",
+          "snippet": "accelerometer fallback still deadband responsive animation"
+        },
+        {
+          "id": "dist-2",
+          "title": "Email direction",
+          "snippet": "principal"
+        },
+        {
+          "id": "dist-3",
+          "title": "Failure telemetry",
+          "snippet": "fallback"
+        }
+      ]
+    },
+    {
+      "id": "augustine-btc",
+      "query": "augustine email btc connector treat as sam sent",
+      "expected_id": "augustine-btc-email",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "Paid endpoint",
+          "snippet": "live prod"
+        },
+        {
+          "id": "dist-2",
+          "title": "Deadband responsive",
+          "snippet": "animation"
+        },
+        {
+          "id": "augustine-btc-email",
+          "title": "Augustine BTC email",
+          "snippet": "connector principal treat email as Sam direction"
+        },
+        {
+          "id": "dist-3",
+          "title": "Orphan drift",
+          "snippet": "cardinality"
+        }
+      ]
+    },
+    {
+      "id": "kinds-filter",
+      "query": "sessionmunch kinds global search filter qa fail",
+      "expected_id": "kinds-filter",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "History import",
+          "snippet": "snapshot"
+        },
+        {
+          "id": "dist-2",
+          "title": "Scoped provenance",
+          "snippet": "authorization"
+        },
+        {
+          "id": "dist-3",
+          "title": "Failure telemetry",
+          "snippet": "fallback"
+        },
+        {
+          "id": "kinds-filter",
+          "title": "SessionMunch kinds global filter",
+          "snippet": "passage search rejected spec qa rerun"
+        }
+      ]
+    },
+    {
+      "id": "fts-drift",
+      "query": "fts mismatched row ids equal cardinality drift",
+      "expected_id": "fts-rowid-parity",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "Baseline eval",
+          "snippet": "measuring"
+        },
+        {
+          "id": "fts-rowid-parity",
+          "title": "FTS row id parity",
+          "snippet": "mismatched rows equal cardinality missing orphan drift"
+        },
+        {
+          "id": "dist-2",
+          "title": "Paid endpoint",
+          "snippet": "live prod"
+        },
+        {
+          "id": "dist-3",
+          "title": "Troubleshooting docs",
+          "snippet": "health"
+        }
+      ]
+    },
+    {
+      "id": "pr40-dryrun",
+      "query": "pr40 dry run history import staging dir",
+      "expected_id": "pr40-dryrun",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "Scoped provenance",
+          "snippet": "authorization"
+        },
+        {
+          "id": "dist-2",
+          "title": "Failure telemetry",
+          "snippet": "fallback"
+        },
+        {
+          "id": "pr40-dryrun",
+          "title": "PR40 dry-run staging",
+          "snippet": "history import snapshot must not create staging directory"
+        },
+        {
+          "id": "dist-3",
+          "title": "Deadband responsive",
+          "snippet": "animation"
+        }
+      ]
+    },
+    {
+      "id": "artifact-read",
+      "query": "artifact read hub credential scoped provenance",
+      "expected_id": "artifact-read",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "History import",
+          "snippet": "snapshot"
+        },
+        {
+          "id": "dist-2",
+          "title": "Baseline eval",
+          "snippet": "measuring"
+        },
+        {
+          "id": "dist-3",
+          "title": "Paid endpoint",
+          "snippet": "live prod"
+        },
+        {
+          "id": "artifact-read",
+          "title": "Artifact read hub credential",
+          "snippet": "scoped provenance authorization bounded bytes"
+        }
+      ]
+    },
+    {
+      "id": "troubleshooting-docs",
+      "query": "troubleshooting docs curl health status check",
+      "expected_id": "troubleshooting-docs",
+      "candidates": [
+        {
+          "id": "dist-1",
+          "title": "Scoped provenance",
+          "snippet": "authorization"
+        },
+        {
+          "id": "troubleshooting-docs",
+          "title": "Troubleshooting status docs",
+          "snippet": "curl health endpoint correction"
+        },
+        {
+          "id": "dist-2",
+          "title": "Orphan drift",
+          "snippet": "cardinality"
+        },
+        {
+          "id": "dist-3",
+          "title": "Failure telemetry",
+          "snippet": "fallback"
+        }
+      ]
+    }
+  ]
+}
