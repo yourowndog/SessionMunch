@@ -661,7 +661,8 @@ impl CaptureHost {
         if !provider_ok(&r.provider) {
             return Self::nack(seq, "invalid");
         }
-        let Some(conversation) = conversation_id_for_provider(&r.provider, &r.conversation_id) else {
+        let Some(conversation) = conversation_id_for_provider(&r.provider, &r.conversation_id)
+        else {
             return Self::nack(seq, "invalid");
         };
         if !surface_ok(r.surface.as_deref())
