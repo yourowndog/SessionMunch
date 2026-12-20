@@ -578,3 +578,33 @@ mod jev_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod jev_boundary_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn jev_shortlist_exactly_40_is_complete_and_41_fails_closed() {
+        let reranker = JevReranker::new();
+        let candidates: Vec<RerankCandidate> = (0..41)
+            .map(|idx| RerankCandidate {
+                id: format!("candidate-{idx}"),
+                title: if idx == 39 { "target" } else { "other" }.into(),
+                snippet: String::new(),
+            })
+            .collect();
+        let scores = reranker.rerank("target", &candidates[..40]).await.unwrap();
+        assert_eq!(scores.len(), 40);
+        assert!(
+            scores
+                .iter()
+                .zip(&candidates[..40])
+                .all(|(score, candidate)| score.id == candidate.id
+                    && score.relevance.is_finite()
+                    && (0.0..=1.0).contains(&score.relevance))
+        );
+        assert_eq!(scores[39].relevance, 1.0);
+        let error = reranker.rerank("target", &candidates).await.unwrap_err();
+        assert!(error.to_string().contains("40 candidates"), "{error}");
+    }
+}
