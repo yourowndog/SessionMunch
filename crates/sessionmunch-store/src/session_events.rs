@@ -848,13 +848,13 @@ pub(crate) fn scoped_artifact_digest(
     ws: &WorkspaceId,
     proj: &ProjectId,
     owner: &OwnerFilter,
-) -> StoreResult<Option<String>> {
-    let row: Option<(Option<String>, String, String, String)> = conn.query_row(
-        "SELECT s.actor_user, e.source, e.metadata_json, e.content FROM sessions s JOIN session_events e ON e.session_id = s.id WHERE s.id = ?1 AND s.workspace_id = ?2 AND s.project_id = ?3 AND e.sequence = ?4",
+) -> StoreResult<Option<(String, String)>> {
+    let row: Option<(Option<String>, String, String, String, String)> = conn.query_row(
+        "SELECT s.actor_user, e.source, e.metadata_json, e.content, e.event_id FROM sessions s JOIN session_events e ON e.session_id = s.id WHERE s.id = ?1 AND s.workspace_id = ?2 AND s.project_id = ?3 AND e.sequence = ?4",
         params![session_id.as_bytes(), ws.as_bytes(), proj.as_bytes(), sequence],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     ).optional()?;
-    let Some((actor, source, metadata, content)) = row else {
+    let Some((actor, source, metadata, content, event_id)) = row else {
         return Ok(None);
     };
     let admitted = match owner {
@@ -893,5 +893,5 @@ pub(crate) fn scoped_artifact_digest(
     {
         return Ok(None);
     }
-    Ok(Some(digest.to_owned()))
+    Ok(Some((digest.to_owned(), event_id)))
 }

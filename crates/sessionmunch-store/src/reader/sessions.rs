@@ -1451,7 +1451,7 @@ impl ReaderPool {
         ws: WorkspaceId,
         proj: ProjectId,
         owner: OwnerFilter,
-    ) -> StoreResult<Option<String>> {
+    ) -> StoreResult<Option<(String, String)>> {
         self.with_conn(move |conn| {
             crate::session_events::scoped_artifact_digest(
                 conn,

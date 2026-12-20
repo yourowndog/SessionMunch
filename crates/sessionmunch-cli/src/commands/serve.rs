@@ -1214,18 +1214,22 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
                 sanitizer: sanitizer.clone(),
                 data_dir: config.data_dir.clone(),
             });
-            let session_events = session_events_router(sessionmunch_hooks::SessionEventState {
-                writer: store.writer.clone(),
-                reader: store.reader.clone(),
-                sanitizer: sanitizer.clone(),
-            });
             // The server owns the content-addressed artifact store under its
             // data dir and exposes it beside `/session-events`, so importers
             // on other machines can ship large sanitized payloads. The root is
             // derived from the data dir, never from a caller-supplied path.
+            // The same store verifies imported artifact provenance links for
+            // direct session-event ingress.
             let artifact_root = config.data_dir.join("artifacts");
+            let artifact_store = std::sync::Arc::new(ArtifactStore::open(&artifact_root)?);
+            let session_events = session_events_router(sessionmunch_hooks::SessionEventState {
+                writer: store.writer.clone(),
+                reader: store.reader.clone(),
+                sanitizer: sanitizer.clone(),
+                artifact_store: Some(artifact_store.clone()),
+            });
             let artifacts = artifacts_router(sessionmunch_hooks::ArtifactState {
-                store: std::sync::Arc::new(ArtifactStore::open(&artifact_root)?),
+                store: artifact_store,
             });
             let admin = admin_router_with_sweep_tuning(
                 AdminState {

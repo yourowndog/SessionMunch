@@ -2986,7 +2986,7 @@ impl SessionMunchServer {
         }
         if view == "artifact" {
             let sequence = args.artifact_sequence.expect("validated above");
-            let digest = self
+            let (digest, _event_id) = self
                 .reader
                 .scoped_artifact_digest(
                     session.session_id,
