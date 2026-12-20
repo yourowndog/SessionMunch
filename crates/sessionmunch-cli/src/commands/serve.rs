@@ -1,5 +1,6 @@
 //! `sessionmunch serve` — MCP server with optional filesystem watcher.
 
+use crate::config::RerankerChoice;
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -2349,12 +2350,20 @@ fn configure_consolidator(
             "SESSIONMUNCH_LLM_PROVIDER unset; memory_consolidate disabled, PreCompact \
              falls back to rule-based checkpoint, lint runs rule-based only"
         );
-        if want_reranker {
-            anyhow::bail!(
-                "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
-                 judges candidates with the configured LLM provider. Set a provider or \
-                 unset SESSIONMUNCH_RERANKER."
-            );
+        match want_reranker {
+            RerankerChoice::None => {}
+            RerankerChoice::Llm => {
+                anyhow::bail!(
+                    "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
+                     judges candidates with the configured LLM provider. Set a provider or \
+                     unset SESSIONMUNCH_RERANKER."
+                );
+            }
+            RerankerChoice::Jev => {
+                info!(
+                    "SESSIONMUNCH_RERANKER=jev requested, but Jev reranker wiring lands in A2; reranking disabled"
+                );
+            }
         }
         return Ok(ConsolidatorSetup {
             server,
@@ -2401,7 +2410,12 @@ fn configure_consolidator(
     // only reachable once an LLM is configured at all. Off unless the
     // operator asked for it: it puts an LLM call on the memory_query
     // hot path.
-    if want_reranker {
+    if want_reranker == RerankerChoice::Jev {
+        info!(
+            "SESSIONMUNCH_RERANKER=jev requested, but Jev reranker wiring lands in A2; reranking disabled"
+        );
+    }
+    if want_reranker == RerankerChoice::Llm {
         info!(
             provider = llm.name(),
             model = llm.model(),
