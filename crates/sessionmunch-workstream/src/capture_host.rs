@@ -475,6 +475,11 @@ pub fn enroll_with_provisional(
     if !provider_ok(provider) {
         bail!("provider must be chatgpt, claude, or gemini");
     }
+    if provider == "gemini" && !provisional {
+        bail!(
+            "gemini enrollment requires provisional opt-in (canonical import is chatgpt/claude-only)"
+        );
+    }
     let id = conversation_id_for_provider(provider, conversation_id)
         .context("invalid conversation id for provider")?;
     ensure_private_dir(root)?;
@@ -661,6 +666,9 @@ impl CaptureHost {
     }
 
     fn canonical(&mut self, seq: u64, r: &RawObservedTurn) -> Outbound {
+        if r.provider == "gemini" {
+            return Self::nack(seq, "provisional_only");
+        }
         if !provider_ok(&r.provider) {
             return Self::nack(seq, "invalid");
         }
@@ -1478,5 +1486,23 @@ mod tests {
         assert!(conversation_id_for_provider("claude", "AbC_123").is_none());
         assert!(conversation_id_for_provider("chatgpt", "AbC_123").is_none());
         assert!(conversation_id_for_provider("unknown", CONV).is_none());
+    }
+    #[test]
+    fn gemini_is_provisional_only_end_to_end() {
+        let root = std::env::temp_dir().join(format!("sm-gemini-{}", Uuid::new_v4()));
+        assert!(enroll_with_provisional(&root, "gemini", "AbC_123", false).is_err());
+        enroll_with_provisional(&root, "gemini", "AbC_123", true).unwrap();
+        let mut h = CaptureHost::open(&root, Sanitizer::default(), 1 << 20).unwrap();
+        let _ = h.handle_frame(
+            json!({"type":"hello","protocol":CAPTURE_PROTOCOL})
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(h.handle_frame(json!({"type":"check_enrollment","seq":1,"provider":"gemini","conversation_id":"AbC_123"}).to_string().as_bytes()), Outbound::Enrollment{seq:1,enrolled:true,provisional:true});
+        assert_eq!(h.handle_frame(json!({"type":"check_enrollment","seq":2,"provider":"gemini","conversation_id":"abc_123"}).to_string().as_bytes()), Outbound::Enrollment{seq:2,enrolled:false,provisional:false});
+        let canon = h.handle_frame(json!({"type":"turn","seq":3,"record":{"provider":"gemini","conversation_id":"AbC_123","message_id":CONV,"role":"assistant","text":"hi","is_final":true}}).to_string().as_bytes());
+        assert!(matches!(canon, Outbound::Nack { .. }), "{canon:?}");
+        assert!(!root.join("canonical/observed-gemini.ndjson").exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

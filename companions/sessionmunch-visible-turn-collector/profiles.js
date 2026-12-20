@@ -50,6 +50,7 @@ globalThis.__sessionmunchProfiles = {
     defaultFinality: { user: "final", assistant: "unknown" },
     authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)
   },
+  // UNVERIFIED: Gemini selectors not yet verified against live DOM; provisional-only.
   gemini: {
     conversationIdPattern: "^/(?:u/\\d+/)?app/([A-Za-z0-9_-]+)/?$",
     pathOnly: true,
@@ -57,11 +58,8 @@ globalThis.__sessionmunchProfiles = {
       user: "user-query .query-text",
       assistant: "model-response .markdown.markdown-main-panel",
     },
-    // Preserve strict provisional vs canonical contract: never derive IDs from positions.
-    messageIdResolver(element) {
-      const id = element.getAttribute && element.getAttribute("data-message-id");
-      return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : null;
-    },
+    // Provisional-only: never derive canonical identity for Gemini.
+    messageIdResolver() { return null; },
     occurredAtResolver(element) {
       const row = element.closest && element.closest("[data-message-id]");
       const t = row && row.querySelector && row.querySelector("time[datetime]");
