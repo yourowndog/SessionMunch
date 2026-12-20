@@ -131,6 +131,19 @@
       // or scrubbing here: the Rust host is the only normalizer.
       if (!target) return "";
       let text = target.innerText;
+      if ((!text || !text.trim()) && profile.fallbackTextContent) {
+        const cs = global.getComputedStyle ? global.getComputedStyle(target) : null;
+        if (!cs || (cs.display !== "none" && cs.visibility !== "hidden")) {
+          if (typeof target.cloneNode === "function") {
+            const clone = target.cloneNode(true);
+            for (const sel of profile.textExcludeSelectors || []) {
+              for (const node of clone.querySelectorAll(sel)) node.remove();
+            }
+            return clone.textContent || "";
+          }
+          return target.textContent || "";
+        }
+      }
       // Provider controls rendered inside the turn body (ChatGPT's "Show more"
       // expander) are UI, not turn text. Each matching control is removed at
       // most once, and only when it is the last text-bearing content of the

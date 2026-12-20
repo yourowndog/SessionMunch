@@ -67,6 +67,7 @@ globalThis.__sessionmunchProfiles = {
       return val && !Number.isNaN(Date.parse(val)) ? val : null;
     },
     textExcludeSelectors: ["model-thoughts", "button"],
+    fallbackTextContent: true,
     globalStreamingSelector: 'button[aria-label*="Stop" i]',
     streamingSelectors: { assistant: '[data-is-streaming="true"]' },
     finalSelectors: { assistant: '[data-is-streaming="false"]' },
