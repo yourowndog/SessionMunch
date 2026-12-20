@@ -80,8 +80,14 @@ struct Counts {
 struct Derived {
     pages_rows: u64,
     pages_fts_rows: u64,
+    /// FTS rows whose rowid has no matching source row (plus source rows
+    /// missing from FTS); absent from pre-PR55 servers.
+    #[serde(default)]
+    pages_fts_mismatched_rows: u64,
     observations_rows: u64,
     observations_fts_rows: u64,
+    #[serde(default)]
+    observations_fts_mismatched_rows: u64,
     latest_pages_missing_embeddings: u64,
     #[serde(default)]
     latest_pages_unembeddable: u64,
@@ -250,6 +256,15 @@ pub async fn run(config: &Config, args: StatusArgs) -> Result<()> {
             report.derived.observations_fts_rows,
             report.derived.observations_rows
         );
+        if report.derived.pages_fts_mismatched_rows > 0
+            || report.derived.observations_fts_mismatched_rows > 0
+        {
+            println!(
+                "    fts mismatched: pages {}; observations {}",
+                report.derived.pages_fts_mismatched_rows,
+                report.derived.observations_fts_mismatched_rows
+            );
+        }
         println!(
             "  embeddings:   {} rows; {} latest pages missing",
             report.derived.embedding_rows, report.derived.latest_pages_missing_embeddings
@@ -563,6 +578,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(storage.data_dir_free_bytes, Some(80_740_352));
+    }
+
+    #[test]
+    fn derived_mismatched_rows_round_trip_and_default_for_older_server() {
+        let derived: Derived = serde_json::from_str(
+            r#"{"pages_rows":10,"pages_fts_rows":10,"pages_fts_mismatched_rows":2,
+                "observations_rows":20,"observations_fts_rows":20,
+                "observations_fts_mismatched_rows":3,
+                "latest_pages_missing_embeddings":0,"embedding_rows":0,
+                "embedding_triples":[],"links_from_latest_pages":0,
+                "unresolved_links_from_latest_pages":0,
+                "stale_links_from_latest_pages":0}"#,
+        )
+        .unwrap();
+        assert_eq!(derived.pages_fts_mismatched_rows, 2);
+        assert_eq!(derived.observations_fts_mismatched_rows, 3);
+        let rendered = serde_json::to_value(&derived).unwrap();
+        assert_eq!(rendered["pages_fts_mismatched_rows"], 2);
+        assert_eq!(rendered["observations_fts_mismatched_rows"], 3);
+
+        let older: Derived = serde_json::from_str(
+            r#"{"pages_rows":10,"pages_fts_rows":10,
+                "observations_rows":20,"observations_fts_rows":20,
+                "latest_pages_missing_embeddings":0,"embedding_rows":0,
+                "embedding_triples":[],"links_from_latest_pages":0,
+                "unresolved_links_from_latest_pages":0,
+                "stale_links_from_latest_pages":0}"#,
+        )
+        .unwrap();
+        assert_eq!(older.pages_fts_mismatched_rows, 0);
+        assert_eq!(older.observations_fts_mismatched_rows, 0);
     }
 
     #[test]
