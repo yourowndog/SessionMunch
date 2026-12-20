@@ -49,6 +49,19 @@ impl ReaderPool {
         .await
     }
 
+    /// Build a bounded, LLM-free digest from a session's evidence. Missing ids return None.
+    /// Callers must check session ownership/scope before exposing this result.
+    ///
+    /// # Errors
+    /// Propagates SQL or pool errors.
+    pub async fn session_digest(
+        &self,
+        session_id: SessionId,
+    ) -> StoreResult<Option<crate::SessionDigest>> {
+        self.with_conn(move |conn| crate::session_digest::session_digest(conn, &session_id))
+            .await
+    }
+
     /// One bounded ascending page of a session's finalized visible turns
     /// strictly after a `(sequence, event_id)` cursor, enforcing scope and
     /// owner server-side. `None` means not visible in this scope.
@@ -1372,5 +1385,59 @@ impl ReaderPool {
             Ok(due)
         })
         .await
+    }
+}
+
+impl ReaderPool {
+    /// Bounded ascending ledger page. Caller must enforce owner/scope before invoking.
+    pub async fn session_events_after(
+        &self,
+        session_id: SessionId,
+        after: Option<i64>,
+        limit: usize,
+    ) -> StoreResult<Vec<SessionEvent>> {
+        self.with_conn(move |conn| {
+            crate::session_events::list_session_events_after(conn, &session_id, after, limit)
+        })
+        .await
+    }
+}
+
+impl ReaderPool {
+    /// Bounded neighboring ledger events. Caller enforces home scope and owner.
+    pub async fn session_event_neighbors(
+        &self,
+        session_id: SessionId,
+        center: i64,
+    ) -> StoreResult<Vec<sessionmunch_core::SessionEvent>> {
+        self.with_conn(move |conn| {
+            crate::session_events::list_session_event_neighbors(conn, &session_id, center)
+        })
+        .await
+    }
+
+    /// Require home scope and owner before exposing the unscoped ledger/digest.
+    pub async fn session_home_visible(
+        &self,
+        session_id: SessionId,
+        ws: WorkspaceId,
+        proj: ProjectId,
+        owner: OwnerFilter,
+    ) -> StoreResult<bool> {
+        self.with_conn(move |conn| {
+            let actor: Option<String> = conn.query_row(
+                "SELECT actor_user FROM sessions WHERE id = ?1 AND workspace_id = ?2 AND project_id = ?3",
+                params![session_id.as_bytes(), ws.as_bytes(), proj.as_bytes()],
+                |row| row.get(0),
+            ).optional()?.flatten();
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND workspace_id = ?2 AND project_id = ?3)",
+                params![session_id.as_bytes(), ws.as_bytes(), proj.as_bytes()], |row| row.get(0))?;
+            Ok(exists && match owner {
+                OwnerFilter::Any => true,
+                OwnerFilter::Unattributed => actor.is_none(),
+                OwnerFilter::User(user) => actor.is_none() || actor.as_deref() == Some(user.as_str()),
+            })
+        }).await
     }
 }

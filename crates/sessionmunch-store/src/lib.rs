@@ -28,6 +28,7 @@ mod reader;
 mod retrieval_tuning;
 mod scope;
 mod session_consolidation;
+mod session_digest;
 mod session_events;
 pub mod users;
 pub mod web_sessions;
@@ -81,6 +82,7 @@ pub use scope::{
     lookup_global_scope, resolve_many_existing_scopes,
 };
 pub use session_consolidation::{SESSION_CONSOLIDATION_MAX_ATTEMPTS, SessionConsolidationJob};
+pub use session_digest::SessionDigest;
 pub use session_events::{
     MAX_TRANSCRIPT_EVENTS, MAX_VISIBLE_TURN_SCAN, VisibleTurn, VisibleTurnPage,
     VisibleTurnPageStatus,

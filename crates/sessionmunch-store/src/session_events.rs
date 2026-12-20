@@ -657,6 +657,7 @@ pub(crate) fn search_session_events(
     for row in rows {
         let raw = row?;
         hits.push(SessionEventHit {
+            handle: None,
             session_id: SessionId::from_slice(&raw.session_id)?,
             sequence: raw.sequence,
             event_id: raw.event_id,
@@ -771,4 +772,70 @@ pub(crate) fn summary_jobs(
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Bounded ascending ledger page after an exclusive sequence cursor.
+pub(crate) fn list_session_events_after(
+    conn: &Connection,
+    session_id: &SessionId,
+    after: Option<i64>,
+    limit: usize,
+) -> StoreResult<Vec<SessionEvent>> {
+    let mut statement = conn.prepare("SELECT sequence, event_id, kind, role, content, occurred_at FROM session_events WHERE session_id = ?1 AND sequence > ?2 ORDER BY sequence ASC LIMIT ?3")?;
+    let rows = statement.query_map(
+        params![
+            session_id.as_bytes(),
+            after.unwrap_or(-1),
+            limit.clamp(1, 200) as i64
+        ],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        },
+    )?;
+    let mut events = Vec::new();
+    for row in rows {
+        let (sequence, event_id, kind, role, content, occurred_at) = row?;
+        events.push(SessionEvent {
+            sequence,
+            event_id,
+            kind: WorkstreamEventKind::from_str(&kind)?,
+            role,
+            content,
+            occurred_at,
+            metadata: serde_json::Value::Null,
+        });
+    }
+    Ok(events)
+}
+
+/// Five events on either side of a sequence, with bounded SQL reads.
+pub(crate) fn list_session_event_neighbors(
+    conn: &Connection,
+    session_id: &SessionId,
+    center: i64,
+) -> StoreResult<Vec<SessionEvent>> {
+    let before: Option<i64> = conn.query_row(
+        "SELECT MIN(sequence) FROM (SELECT sequence FROM session_events WHERE session_id = ?1 AND sequence < ?2 ORDER BY sequence DESC LIMIT 5)",
+        params![session_id.as_bytes(), center],
+        |row| row.get(0),
+    )?;
+    let start = before.unwrap_or(1).saturating_sub(1);
+    let mut events = list_session_events_after(conn, session_id, Some(start), 11)?;
+    let mut following = 0;
+    events.retain(|event| {
+        if event.sequence <= center {
+            true
+        } else {
+            following += 1;
+            following <= 5
+        }
+    });
+    Ok(events)
 }

@@ -2738,7 +2738,8 @@ impl SessionMunchServer {
         `limit`/`offset` (default 50, max 200) and returns `total`, so loop on \
         `offset` to read more. `order` is `asc` (capture order) or `desc`; \
         `kinds` and `query` narrow the rows; `body_max_chars` (default 4000) \
-        caps each body with a visible truncation marker. Only rows that landed \
+        caps each body with a visible truncation marker. A `handle` \n        (`session:<uuid>`) from query/search can select `view=digest` \n        (deterministic bounded evidence) or `view=timeline` (ascending \n        ledger events, 20 rows and 2000 chars each), paged by \n        `after_sequence`, or `view=neighbors` with `center_sequence` from the hit (five events on either side). These views require home scope and owner. \
+        Only rows that landed \
         in the resolved project are returned; `elided_other_scope` counts rows \
         the same session left in another project. Follow the client-aware \
         project-scope instructions: static clients pass `workspace` + `project` \
@@ -2761,6 +2762,44 @@ impl SessionMunchServer {
             &crate::actor::actor_from_parts(&parts),
         );
 
+        let view = args.view.as_deref().unwrap_or("observations");
+        if !matches!(view, "observations" | "digest" | "timeline" | "neighbors") {
+            return Err(McpError::invalid_params(
+                "view must be observations, digest, timeline, or neighbors",
+                None,
+            ));
+        }
+        if args.after_sequence.is_some() && view != "timeline" {
+            return Err(McpError::invalid_params(
+                "after_sequence requires view=timeline",
+                None,
+            ));
+        }
+        if (view == "neighbors") != args.center_sequence.is_some()
+            || args.center_sequence.is_some_and(|sequence| sequence < 1)
+        {
+            return Err(McpError::invalid_params(
+                "center_sequence must be positive and requires view=neighbors",
+                None,
+            ));
+        }
+        let handle_session = args
+            .handle
+            .as_deref()
+            .map(|raw| {
+                let id = raw
+                    .strip_prefix("session:")
+                    .ok_or_else(|| McpError::invalid_params("invalid session handle", None))?;
+                SessionId::from_str(id)
+                    .map_err(|_| McpError::invalid_params("invalid session handle", None))
+            })
+            .transpose()?;
+        if handle_session.is_some() && args.session_id.is_some() {
+            return Err(McpError::invalid_params(
+                "pass handle or session_id, not both",
+                None,
+            ));
+        }
         // Validate the cheap arguments before touching the store so a bad
         // call fails the same way whether or not the session exists.
         let limit = args
@@ -2817,7 +2856,12 @@ impl SessionMunchServer {
         // observation in the resolved scope, and pass the owner filter. An
         // id from another scope or operator reads as not found, so a known
         // uuid cannot probe across projects.
-        let session = match args.session_id.as_deref().map(str::trim) {
+        let handle_text = handle_session.map(|id| id.to_string());
+        let session = match handle_text
+            .as_deref()
+            .or(args.session_id.as_deref())
+            .map(str::trim)
+        {
             Some(raw) if !raw.is_empty() => {
                 let session_id = SessionId::from_str(raw).map_err(|_| {
                     McpError::invalid_params(format!("invalid session id: {raw}"), None)
@@ -2858,6 +2902,84 @@ impl SessionMunchServer {
                 }
             }
         };
+
+        if view != "observations"
+            && !self
+                .reader
+                .session_home_visible(
+                    session.session_id,
+                    ws,
+                    proj,
+                    sessionmunch_core::OwnerFilter::for_actor_context(
+                        &crate::actor::actor_from_parts(&parts),
+                    ),
+                )
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        {
+            return Err(McpError::invalid_params(
+                "session not found in resolved home scope",
+                None,
+            ));
+        }
+        if view == "digest" {
+            let digest = self
+                .reader
+                .session_digest(session.session_id)
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            return ok_json(&serde_json::json!({
+                "handle": format!("session:{}", session.session_id),
+                "session": session, "digest": digest,
+            }));
+        }
+        if view == "neighbors" {
+            let center = args.center_sequence.expect("validated above");
+            let events = self
+                .reader
+                .session_event_neighbors(session.session_id, center)
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            if !events.iter().any(|event| event.sequence == center) {
+                return Err(McpError::invalid_params("event not found in session", None));
+            }
+            let events: Vec<_> = events
+                .into_iter()
+                .map(|mut event| {
+                    event.content =
+                        cap_text_with_marker(&event.content, body_max_chars.min(2_000), "content");
+                    event.metadata = serde_json::Value::Null;
+                    event
+                })
+                .collect();
+            return ok_json(&serde_json::json!({
+                "handle": format!("session:{}", session.session_id),
+                "center_sequence": center, "events": events,
+                "body_max_chars": body_max_chars.min(2_000),
+            }));
+        }
+        if view == "timeline" {
+            let events = self
+                .reader
+                .session_events_after(session.session_id, args.after_sequence, limit.min(20))
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let next_sequence = events.last().map(|event| event.sequence);
+            let events: Vec<_> = events
+                .into_iter()
+                .map(|mut event| {
+                    event.content =
+                        cap_text_with_marker(&event.content, body_max_chars.min(2_000), "content");
+                    event.metadata = serde_json::Value::Null;
+                    event
+                })
+                .collect();
+            return ok_json(&serde_json::json!({
+                "handle": format!("session:{}", session.session_id),
+                "session": session, "events": events,
+                "next_sequence": next_sequence, "limit": limit.min(20), "body_max_chars": body_max_chars.min(2_000),
+            }));
+        }
 
         let page = self
             .reader
@@ -2964,6 +3086,7 @@ impl SessionMunchServer {
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         for hit in &mut hits {
+            hit.handle = Some(format!("session:{}", hit.session_id));
             hit.content =
                 cap_text_with_marker(&hit.content, SEARCH_EVENTS_CONTENT_CHARS, "content");
         }
@@ -3078,6 +3201,7 @@ impl SessionMunchServer {
         });
         evidence.truncate(SESSION_EVIDENCE_MAX_HITS);
         for hit in &mut evidence {
+            hit.handle = Some(format!("session:{}", hit.session_id));
             hit.content =
                 cap_text_with_marker(&hit.content, SESSION_EVIDENCE_CONTENT_CHARS, "content");
         }
