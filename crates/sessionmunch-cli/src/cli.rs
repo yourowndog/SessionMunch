@@ -316,12 +316,21 @@ pub struct CaptureHostServeArgs {
     pub parent_window: Option<String>,
 }
 
+/// Visible-turn capture host enrollment provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CaptureHostProvider {
+    #[value(name = "chatgpt")]
+    ChatGpt,
+    Claude,
+    Gemini,
+}
+
 /// Arguments for `capture-host enroll`.
 #[derive(Debug, Args)]
 pub struct CaptureHostEnrollArgs {
     #[arg(long, value_enum)]
-    pub provider: ChatExportProvider,
-    /// Native conversation UUID from the page URL.
+    pub provider: CaptureHostProvider,
+    /// Native conversation ID from the page URL (UUID for ChatGPT/Claude; case-sensitive ID for Gemini).
     #[arg(long)]
     pub conversation: String,
     /// Explicitly allow quarantined provisional capture for this conversation.
