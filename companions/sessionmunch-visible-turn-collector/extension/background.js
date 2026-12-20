@@ -4,8 +4,9 @@ import { createTransport } from "./transport.js";
 
 const HOST = "com.sessionmunch.capture_host";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GEMINI_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 let stopped = null;
-const verifiedConversations = new Map(); // `${provider}:${uuid}` -> { enrolled, provisional }
+const verifiedConversations = new Map(); // `${provider}:${id}` -> { enrolled, provisional }
 const transport = createTransport({
   connect: () => chrome.runtime.connectNative(HOST),
   onStop: (reason) => {
@@ -15,8 +16,13 @@ const transport = createTransport({
 });
 
 function convKey(provider, conversationId) {
-  if (provider !== "claude" && provider !== "chatgpt") return null;
-  if (typeof conversationId !== "string" || !UUID_RE.test(conversationId)) return null;
+  if (provider !== "claude" && provider !== "chatgpt" && provider !== "gemini") return null;
+  if (typeof conversationId !== "string") return null;
+  if (provider === "gemini") {
+    if (!GEMINI_ID_RE.test(conversationId)) return null;
+    return `${provider}:${conversationId}`;
+  }
+  if (!UUID_RE.test(conversationId)) return null;
   return `${provider}:${conversationId.toLowerCase()}`;
 }
 
@@ -29,7 +35,7 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       return false;
     }
     transport
-      .checkEnrollment(message.provider, message.conversationId.toLowerCase())
+      .checkEnrollment(message.provider, message.provider === "gemini" ? message.conversationId : message.conversationId.toLowerCase())
       .then((res) => {
         const enrolled = Boolean(res.enrolled) && stopped === null;
         const provisional = enrolled && Boolean(res.provisional);
