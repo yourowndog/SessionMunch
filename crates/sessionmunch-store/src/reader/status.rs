@@ -428,10 +428,24 @@ impl ReaderPool {
                 // indexed document, which is what makes this pair a drift
                 // check rather than a tautology. Same for `observations_fts`.
                 pages_fts_rows: count(conn, "SELECT COUNT(*) FROM pages_fts_docsize")?,
+                pages_fts_mismatched_rows: count(
+                    conn,
+                    "SELECT (SELECT COUNT(*) FROM pages p \
+                     WHERE NOT EXISTS (SELECT 1 FROM pages_fts_docsize d WHERE d.id = p.rowid)) + \
+                     (SELECT COUNT(*) FROM pages_fts_docsize d \
+                     WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.rowid = d.id))",
+                )?,
                 observations_rows: count(conn, "SELECT COUNT(*) FROM observations")?,
                 observations_fts_rows: count(
                     conn,
                     "SELECT COUNT(*) FROM observations_fts_docsize",
+                )?,
+                observations_fts_mismatched_rows: count(
+                    conn,
+                    "SELECT (SELECT COUNT(*) FROM observations o \
+                     WHERE NOT EXISTS (SELECT 1 FROM observations_fts_docsize d WHERE d.id = o.rowid)) + \
+                     (SELECT COUNT(*) FROM observations_fts_docsize d \
+                     WHERE NOT EXISTS (SELECT 1 FROM observations o WHERE o.rowid = d.id))",
                 )?,
                 // Split by whether an embedding exists *now*: a failure row is
                 // the last unsuccessful attempt, not proof the page is still

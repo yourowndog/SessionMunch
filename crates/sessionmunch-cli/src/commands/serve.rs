@@ -1,5 +1,6 @@
 //! `sessionmunch serve` — MCP server with optional filesystem watcher.
 
+use crate::config::RerankerChoice;
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -2364,12 +2365,19 @@ fn configure_consolidator(
             "SESSIONMUNCH_LLM_PROVIDER unset; memory_consolidate disabled, PreCompact \
              falls back to rule-based checkpoint, lint runs rule-based only"
         );
-        if want_reranker {
-            anyhow::bail!(
-                "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
-                 judges candidates with the configured LLM provider. Set a provider or \
-                 unset SESSIONMUNCH_RERANKER."
-            );
+        match want_reranker {
+            RerankerChoice::None => {}
+            RerankerChoice::Llm => {
+                anyhow::bail!(
+                    "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
+                     judges candidates with the configured LLM provider. Set a provider or \
+                     unset SESSIONMUNCH_RERANKER."
+                );
+            }
+            RerankerChoice::Jev => {
+                info!("provider-free Jev memory_query reranking enabled");
+                server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
+            }
         }
         return Ok(ConsolidatorSetup {
             server,
@@ -2412,11 +2420,12 @@ fn configure_consolidator(
         ),
     );
     server = server.with_consolidator_arc(wiki.clone(), llm.clone(), consolidator.clone());
-    // Optional post-RRF reranking rides on the same provider, so it is
-    // only reachable once an LLM is configured at all. Off unless the
-    // operator asked for it: it puts an LLM call on the memory_query
-    // hot path.
-    if want_reranker {
+    // Jev runs without provider calls; Llm judges via the configured provider.
+    if want_reranker == RerankerChoice::Jev {
+        info!("provider-free Jev memory_query reranking enabled");
+        server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
+    }
+    if want_reranker == RerankerChoice::Llm {
         info!(
             provider = llm.name(),
             model = llm.model(),

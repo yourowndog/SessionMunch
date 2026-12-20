@@ -11,7 +11,7 @@ use sessionmunch_workstream::{
     read_provisional, reconcile,
 };
 
-use crate::cli::{CaptureHostCommand, ChatExportProvider};
+use crate::cli::{CaptureHostCommand, CaptureHostProvider, ChatExportProvider};
 use crate::config::Config;
 
 fn root(config: &Config) -> std::path::PathBuf {
@@ -57,9 +57,10 @@ pub fn run(config: &Config, command: CaptureHostCommand) -> Result<()> {
     }
 }
 
-const fn provider_name(p: ChatExportProvider) -> &'static str {
+const fn provider_name(p: CaptureHostProvider) -> &'static str {
     match p {
-        ChatExportProvider::ChatGpt => "chatgpt",
-        ChatExportProvider::Claude => "claude",
+        CaptureHostProvider::ChatGpt => "chatgpt",
+        CaptureHostProvider::Claude => "claude",
+        CaptureHostProvider::Gemini => "gemini",
     }
 }

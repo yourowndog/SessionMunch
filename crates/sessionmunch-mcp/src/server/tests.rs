@@ -9397,3 +9397,60 @@ async fn artifact_hub_rejects_userinfo_and_non_loopback_plaintext() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn jev_boundary_invalid_scores_preserve_pre_jev_order() {
+    let (_tmp, _store, server, _ws, _proj) = setup_server().await;
+    let hits = rerank_test_hits(36);
+    let original: Vec<PageId> = hits.iter().take(12).map(|(hit, _)| hit.id).collect();
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, 1.01] {
+        let mut scores: Vec<_> = hits
+            .iter()
+            .take(30)
+            .enumerate()
+            .map(|(idx, (hit, _))| sessionmunch_llm::RerankScore {
+                id: hit.id.to_string(),
+                relevance: idx as f32 / 29.0,
+            })
+            .collect();
+        scores[29].relevance = bad;
+        let (reranker, calls, counts) =
+            stub_reranker(StubRerankOutcome::Scores(scores), Duration::ZERO);
+        let result = server
+            .clone()
+            .with_reranker(reranker)
+            .rerank_hits_with_timeout("query", hits.clone(), 12, Duration::from_secs(1))
+            .await;
+        assert_eq!(
+            result.iter().map(|(hit, _)| hit.id).collect::<Vec<_>>(),
+            original
+        );
+        assert!(
+            result
+                .iter()
+                .all(|(_, explain)| explain.as_ref().unwrap().rerank_score.is_none())
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(*counts.lock().unwrap(), vec![30]);
+    }
+    let (reranker, _, _) = stub_reranker(StubRerankOutcome::Fail, Duration::ZERO);
+    let result = server
+        .clone()
+        .with_reranker(reranker)
+        .rerank_hits_with_timeout("query", hits.clone(), 12, Duration::from_secs(1))
+        .await;
+    assert_eq!(
+        result.iter().map(|(hit, _)| hit.id).collect::<Vec<_>>(),
+        original
+    );
+    let (reranker, calls, _) = stub_reranker(StubRerankOutcome::Reverse, Duration::from_millis(50));
+    let result = server
+        .with_reranker(reranker)
+        .rerank_hits_with_timeout("query", hits, 12, Duration::from_millis(1))
+        .await;
+    assert_eq!(
+        result.iter().map(|(hit, _)| hit.id).collect::<Vec<_>>(),
+        original
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
