@@ -261,10 +261,12 @@
       return raw && !Number.isNaN(Date.parse(raw)) ? new Date(raw).toISOString() : null;
     }
 
+    const rescanMs = options?.rescanMs ?? 5000;
     let observer = null;
     let started = false;
     let timer = null;
     let streamingObservedSinceLastScan = false;
+    let rescanTimer = null;
     function schedule() {
       if (profile.livePairOnly && profile.globalStreamingSelector &&
           global.document.querySelector(profile.globalStreamingSelector)) {
@@ -278,6 +280,8 @@
       observer = null;
       if (timer !== null) global.clearTimeout(timer);
       timer = null;
+      if (rescanTimer !== null) global.clearInterval(rescanTimer);
+      rescanTimer = null;
     }
     return {
       scan,
@@ -285,6 +289,9 @@
         started = true;
         observer = new global.MutationObserver(schedule);
         observer.observe(global.document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+        if (rescanMs > 0 && typeof global.setInterval === "function") {
+          rescanTimer = global.setInterval(() => { if (observer) scan(); }, rescanMs);
+        }
         scan();
       },
       stop,
