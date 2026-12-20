@@ -76,10 +76,13 @@
       }
     }
 
+    const GEMINI_ID = /^[A-Za-z0-9_-]{1,128}$/;
     function conversationId() {
       const match = conversationPattern.exec(profile.pathOnly ? global.location.pathname : global.location.href);
       const id = match && match[1];
-      return id && UUID.test(id) ? id.toLowerCase() : null;
+      if (!id) return null;
+      if (provider === "gemini") return GEMINI_ID.test(id) ? id : null;
+      return UUID.test(id) ? id.toLowerCase() : null;
     }
 
     // Turn discovery: [{element, role}] in document order.

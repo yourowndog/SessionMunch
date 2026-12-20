@@ -35,7 +35,7 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       return false;
     }
     transport
-      .checkEnrollment(message.provider, message.conversationId.toLowerCase())
+      .checkEnrollment(message.provider, message.provider === "gemini" ? message.conversationId : message.conversationId.toLowerCase())
       .then((res) => {
         const enrolled = Boolean(res.enrolled) && stopped === null;
         const provisional = enrolled && Boolean(res.provisional);
