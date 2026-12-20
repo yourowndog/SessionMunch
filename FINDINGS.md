@@ -1,0 +1,14 @@
+Slice3 MCP route and bounded scoped digest/timeline planned; edits not yet applied due to shell heredoc approval policy.
+Phase: implementation partial; modified core SessionEventHit handle, MCP args/server/tests, store reader/session_events; tests focused query 26/26, read 6/6, navigation 1/1, fmt/clippy/diff-check green.
+Design: session:<uuid> handle, existing read tool view=digest/timeline, scope owner and home-scope check, timeline 20 rows x 2000 chars metadata null. No new tool.
+Gaps: no artifact read handle, explicit neighbor expansion/roundtrip test, owner-specific test; query handle assertion added but rerun required. Need finish before commit/push. No branch pushed yet.
+Next: inspect doc literal syntax and query assertion; test, implement bounded artifact/neighbor read if feasible, rerun all, commit/push and remote-head verification.
+
+Continuation 2026-12-20: query-handle assertion passed; cargo fmt --all -- --check, cargo clippy -p sessionmunch-mcp --lib -- -D warnings, git diff --check passed. No commit or push; six modified source files preserved.
+Artifact architecture blocker: event metadata artifact_sha256 references remote hub GET /artifacts/{sha256}; CLI uses sessionmunch-workstream::ArtifactClient with configured hub URL/token. sessionmunch-mcp has no ArtifactClient dependency or configured hub URL/token, and store reader has no artifact blob. Exposing an MCP artifact view requires explicit hub credential/config wiring plus authorization tied to scoped event provenance, not just a digest lookup. Do not fabricate artifact content from truncated event; do not add an unscoped fetch.
+Neighbor expansion: event sequences and scoped timeline available, but explicit bounded neighbor handler and tests not yet implemented. Owner denial test missing. Next: establish MCP artifact source and safe authentication/authorization contract, implement on existing read tool, then neighbor window and wrong-owner tests, rerun focused checks, commit/push exact SHA. No production writes.
+
+
+Sam decision: artifact read deferred to t_d9def97b. Current work: implemented bounded neighbor view via center_sequence on existing read tool; store SQL fetches at most five previous + center + five following and MCP retains scoped home/owner check. Need tests for round-trip and owner/home denial, fmt/clippy, commit/push remote verify. origin/main now fdc1e3e2; branch base unchanged 3dd4c267. No prod writes.
+
+Final verification: 26 memory_query_ tests, 6 memory_read_session_observations tests, navigation and neighbor round-trip tests, 52 session_ tests; cargo fmt --all -- --check; cargo clippy -p sessionmunch-mcp --lib -- -D warnings; git diff --check all passed. Tests include anonymous and authenticated wrong owner plus foreign home denial. Next commit and push same branch; verify remote SHA. No artifact read, per Sam decision t_d9def97b.

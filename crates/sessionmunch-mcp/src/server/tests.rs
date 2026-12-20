@@ -3945,6 +3945,10 @@ async fn seed_session_observations(
 
 fn session_observations_args(session_id: Option<SessionId>) -> ReadSessionObservationsArgs {
     ReadSessionObservationsArgs {
+        handle: None,
+        view: None,
+        after_sequence: None,
+        center_sequence: None,
         session_id: session_id.map(|id| id.to_string()),
         limit: None,
         offset: None,
@@ -8408,6 +8412,7 @@ async fn memory_query_returns_both_wiki_hits_and_session_evidence() {
         Some(shared_session.to_string().as_str()),
         "evidence must carry the seeded session id: {row}"
     );
+    assert_eq!(row["handle"], format!("session:{shared_session}"));
 }
 
 #[tokio::test]
@@ -8879,5 +8884,230 @@ async fn global_session_evidence_equal_rank_has_stable_parent_order() {
             actual, sorted,
             "equal-ranked session parents require stable id ordering"
         );
+    }
+}
+
+#[tokio::test]
+async fn session_navigation_handle_round_trip_bounds_and_visibility() {
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let shared =
+        seed_session_with_event(&store, ws, proj, None, "evt:nav", &"Karpathy ".repeat(300)).await;
+    let query = call_tool_json(
+        server
+            .memory_search_events(
+                Parameters(SearchEventsArgs {
+                    query: "karpathy".into(),
+                    machine: None,
+                    harness: None,
+                    since: None,
+                    newest: None,
+                    limit: Some(5),
+                    project: None,
+                    workspace: None,
+                }),
+                test_optional_parts(),
+            )
+            .await
+            .unwrap(),
+    );
+    let handle = query["hits"][0]["handle"].as_str().unwrap();
+    assert_eq!(handle, format!("session:{shared}"));
+    let mut args = session_observations_args(None);
+    args.handle = Some(handle.into());
+    args.view = Some("digest".into());
+    let digest = call_tool_json(
+        server
+            .memory_read_session_observations(Parameters(args), test_optional_parts())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(digest["digest"]["session_id"], shared.to_string());
+    assert_eq!(digest["handle"], handle);
+    assert!(digest["digest"]["first_prompt"].as_str().unwrap().len() <= 240);
+    let mut args = session_observations_args(None);
+    args.handle = Some(handle.into());
+    args.view = Some("timeline".into());
+    args.limit = Some(200);
+    args.body_max_chars = Some(16_384);
+    let timeline = call_tool_json(
+        server
+            .memory_read_session_observations(Parameters(args), test_optional_parts())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(timeline["limit"], 20);
+    assert_eq!(timeline["body_max_chars"], 2000);
+    assert_eq!(timeline["events"][0]["event_id"], "evt:nav");
+    assert!(
+        timeline["events"][0]["content"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count()
+            < 2100
+    );
+    assert!(timeline["events"][0]["metadata"].is_null());
+    let mut args = session_observations_args(None);
+    args.handle = Some(handle.into());
+    args.view = Some("timeline".into());
+    args.after_sequence = timeline["next_sequence"].as_i64();
+    let next = call_tool_json(
+        server
+            .memory_read_session_observations(Parameters(args), test_optional_parts())
+            .await
+            .unwrap(),
+    );
+    assert!(next["events"].as_array().unwrap().is_empty());
+    let other = store
+        .writer
+        .get_or_create_project(ws, "other", None)
+        .await
+        .unwrap();
+    let mut args = session_observations_args(None);
+    args.handle = Some(handle.into());
+    args.view = Some("digest".into());
+    args.workspace = Some("default".into());
+    args.project = Some("other".into());
+    assert!(
+        server
+            .memory_read_session_observations(Parameters(args), test_optional_parts())
+            .await
+            .is_err()
+    );
+    assert_ne!(other, proj);
+}
+
+#[tokio::test]
+async fn session_neighbor_handle_round_trip_and_owner_home_denial() {
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let shared = seed_session_with_event(
+        &store,
+        ws,
+        proj,
+        None,
+        "evt:first",
+        "Karpathy neighbor first",
+    )
+    .await;
+    let appended = store
+        .writer
+        .append_session_events(
+            shared,
+            (2..=18)
+                .map(|n| sessionmunch_core::NewSessionEvent {
+                    event_id: format!("evt:{n}"),
+                    kind: sessionmunch_core::WorkstreamEventKind::Message,
+                    role: Some("user".into()),
+                    content: "Karpathy ".repeat(300),
+                    occurred_at: None,
+                    source: sessionmunch_core::SessionSource::Hook,
+                    metadata: serde_json::json!({"secret": "not in result"}),
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(appended, 17);
+    let query = call_tool_json(
+        server
+            .memory_search_events(
+                Parameters(SearchEventsArgs {
+                    query: "karpathy".into(),
+                    machine: None,
+                    harness: None,
+                    since: None,
+                    newest: None,
+                    limit: Some(20),
+                    project: None,
+                    workspace: None,
+                }),
+                test_optional_parts(),
+            )
+            .await
+            .unwrap(),
+    );
+    let hit = query["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["sequence"] == 9)
+        .unwrap();
+    let handle = hit["handle"].as_str().unwrap().to_string();
+    let mut args = session_observations_args(None);
+    args.handle = Some(handle.clone());
+    args.view = Some("neighbors".into());
+    args.center_sequence = hit["sequence"].as_i64();
+    args.body_max_chars = Some(16_384);
+    let page = call_tool_json(
+        server
+            .memory_read_session_observations(Parameters(args), test_optional_parts())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(page["handle"], handle);
+    assert_eq!(page["center_sequence"], 9);
+    assert_eq!(page["body_max_chars"], 2000);
+    let rows = page["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 11);
+    assert_eq!(rows.first().unwrap()["sequence"], 4);
+    assert_eq!(rows.last().unwrap()["sequence"], 14);
+    assert!(rows.iter().all(
+        |row| row["content"].as_str().unwrap().chars().count() < 2100 && row["metadata"].is_null()
+    ));
+
+    let owned = seed_session_with_event(
+        &store,
+        ws,
+        proj,
+        Some("user:alice"),
+        "evt:private",
+        "unique private evidence",
+    )
+    .await;
+    let other = store
+        .writer
+        .get_or_create_project(ws, "other", None)
+        .await
+        .unwrap();
+    let away =
+        seed_session_with_event(&store, ws, other, None, "evt:other", "other home evidence").await;
+    for denied in [owned, away] {
+        for view in ["digest", "timeline", "neighbors"] {
+            let mut args = session_observations_args(None);
+            args.handle = Some(format!("session:{denied}"));
+            args.view = Some(view.into());
+            if view == "neighbors" {
+                args.center_sequence = Some(1);
+            }
+            let err = server
+                .memory_read_session_observations(Parameters(args), test_optional_parts())
+                .await
+                .expect_err("anonymous caller must not read owned or foreign-home session");
+            assert!(
+                !err.to_string().contains("private evidence")
+                    && !err.to_string().contains("other home evidence"),
+                "must not leak contents: {err}"
+            );
+        }
+    }
+    let mut bob = test_parts_default();
+    bob.extensions.insert(AuthLevel::User);
+    bob.extensions.insert(sessionmunch_core::UserId::new());
+    bob.extensions.insert(ActorContext {
+        user: Some("bob".into()),
+        ..ActorContext::default()
+    });
+    for view in ["digest", "timeline", "neighbors"] {
+        let mut args = session_observations_args(None);
+        args.handle = Some(format!("session:{owned}"));
+        args.view = Some(view.into());
+        if view == "neighbors" {
+            args.center_sequence = Some(1);
+        }
+        let err = server
+            .memory_read_session_observations(Parameters(args), OptionalParts(bob.clone()))
+            .await
+            .expect_err("wrong authenticated owner must not read Alice's session");
+        assert!(!err.to_string().contains("private evidence"));
     }
 }

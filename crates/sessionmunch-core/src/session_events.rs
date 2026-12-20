@@ -167,6 +167,9 @@ pub struct SessionEvent {
 /// A hit returned by lexical search over the session-owned event ledger.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionEventHit {
+    /// Scoped navigation handle supplied by MCP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
     /// Owning session identifier.
     pub session_id: SessionId,
     /// Monotonic sequence within the session.
