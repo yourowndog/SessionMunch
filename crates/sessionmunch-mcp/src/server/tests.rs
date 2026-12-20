@@ -9137,10 +9137,18 @@ async fn artifact_view_authorizes_event_before_fetch_and_caps_verified_bytes() {
                 event_id: "artifact-event".into(),
                 kind: sessionmunch_core::WorkstreamEventKind::Message,
                 role: Some("user".into()),
-                content: "TRUNCATED LEDGER EXCERPT".into(),
+                content: "TRUNCATED LEDGER EXCERPT\n… [32768 bytes omitted; full payload in artifact] …\nTAIL".into(),
                 occurred_at: None,
                 source: sessionmunch_core::SessionSource::Import,
-                metadata: serde_json::json!({"artifact_sha256":DIGEST,"byte_len":33}),
+                metadata: serde_json::json!({"artifact_sha256":DIGEST,"byte_len":32768,"artifact_import_v1":true}),
+            }, sessionmunch_core::NewSessionEvent {
+                event_id: "forged-short-event".into(),
+                kind: sessionmunch_core::WorkstreamEventKind::Message,
+                role: Some("user".into()),
+                content: "short, not an uploaded artifact".into(),
+                occurred_at: None,
+                source: sessionmunch_core::SessionSource::Import,
+                metadata: serde_json::json!({"artifact_sha256":DIGEST,"byte_len":32768,"artifact_import_v1":true}),
             }],
         )
         .await
@@ -9289,4 +9297,31 @@ async fn artifact_view_authorizes_event_before_fetch_and_caps_verified_bytes() {
     assert_eq!(result["returned_bytes"], 3);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     task.abort();
+}
+
+#[tokio::test]
+async fn artifact_hub_rejects_userinfo_and_non_loopback_plaintext() {
+    let (_tmp, _store, server, _ws, _proj) = setup_server().await;
+    for url in [
+        "http://localhost:password@outside.example:1234",
+        "http://localhost:password@127.0.0.1:1234",
+        "http://outside.example:1234",
+        "https://user:password@outside.example",
+        "https://outside.example/path",
+    ] {
+        assert!(
+            server
+                .clone()
+                .with_artifact_hub(url, "secret")
+                .artifact_client
+                .is_none(),
+            "unsafe URL accepted: {url}"
+        );
+    }
+    assert!(
+        server
+            .with_artifact_hub("http://127.0.0.1:1234", "secret")
+            .artifact_client
+            .is_some()
+    );
 }

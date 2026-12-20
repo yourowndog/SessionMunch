@@ -495,10 +495,19 @@ impl SessionMunchServer {
     /// Enable artifact reads with an explicitly configured Hub credential.
     #[must_use]
     pub fn with_artifact_hub(mut self, url: &str, token: &str) -> Self {
-        let secure = url.starts_with("https://")
-            || url.starts_with("http://127.0.0.1:")
-            || url.starts_with("http://localhost:")
-            || url.starts_with("http://[::1]:");
+        // Check the parsed destination, never a spoofable URL prefix.
+        let secure = reqwest::Url::parse(url).is_ok_and(|parsed| {
+            parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+                && parsed.path() == "/"
+                && match parsed.scheme() {
+                    "https" => parsed.host().is_some(),
+                    "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "::1" | "localhost")),
+                    _ => false,
+                }
+        });
         if secure && !token.trim().is_empty() {
             self.artifact_client = Some(Arc::new(sessionmunch_workstream::ArtifactClient::new(
                 url,
