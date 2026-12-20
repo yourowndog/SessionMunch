@@ -285,7 +285,10 @@ fn conversation_id_for_provider(provider: &str, value: &str) -> Option<String> {
         }
         return Some(value.to_string());
     }
-    uuid(value)
+    if matches!(provider, "chatgpt" | "claude") {
+        return uuid(value);
+    }
+    None
 }
 
 fn provider_ok(p: &str) -> bool {
@@ -1458,5 +1461,22 @@ mod tests {
                 lane: "provisional".into()
             }
         );
+    }
+    #[test]
+    fn gemini_conversation_ids_are_case_sensitive_and_bounded() {
+        assert_eq!(
+            conversation_id_for_provider("gemini", "AbC_123-xyz").as_deref(),
+            Some("AbC_123-xyz")
+        );
+        assert_ne!(
+            conversation_id_for_provider("gemini", "AbC"),
+            conversation_id_for_provider("gemini", "abc")
+        );
+        assert!(conversation_id_for_provider("gemini", "../etc").is_none());
+        assert!(conversation_id_for_provider("gemini", &"a".repeat(129)).is_none());
+        assert!(conversation_id_for_provider("gemini", "").is_none());
+        assert!(conversation_id_for_provider("claude", "AbC_123").is_none());
+        assert!(conversation_id_for_provider("chatgpt", "AbC_123").is_none());
+        assert!(conversation_id_for_provider("unknown", CONV).is_none());
     }
 }

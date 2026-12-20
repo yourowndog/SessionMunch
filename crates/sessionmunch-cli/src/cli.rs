@@ -333,7 +333,7 @@ pub struct CaptureHostEnrollArgs {
     /// Native conversation ID from the page URL (UUID for ChatGPT/Claude; case-sensitive ID for Gemini).
     #[arg(long)]
     pub conversation: String,
-    /// Explicitly allow quarantined provisional capture for this conversation.
+    /// Explicitly allow quarantined provisional capture for this conversation (required for Gemini: canonical import is ChatGPT/Claude-only).
     #[arg(long, default_value_t = false)]
     pub provisional: bool,
 }
