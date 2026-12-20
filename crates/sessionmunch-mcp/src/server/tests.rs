@@ -9129,30 +9129,90 @@ async fn artifact_view_authorizes_event_before_fetch_and_caps_verified_bytes() {
         "not an artifact",
     )
     .await;
-    store
-        .writer
-        .append_session_events(
-            session,
-            vec![sessionmunch_core::NewSessionEvent {
-                event_id: "artifact-event".into(),
-                kind: sessionmunch_core::WorkstreamEventKind::Message,
-                role: Some("user".into()),
-                content: "TRUNCATED LEDGER EXCERPT\n… [32768 bytes omitted; full payload in artifact] …\nTAIL".into(),
-                occurred_at: None,
-                source: sessionmunch_core::SessionSource::Import,
-                metadata: serde_json::json!({"artifact_sha256":DIGEST,"byte_len":32768,"artifact_import_v1":true}),
-            }, sessionmunch_core::NewSessionEvent {
-                event_id: "forged-short-event".into(),
-                kind: sessionmunch_core::WorkstreamEventKind::Message,
-                role: Some("user".into()),
-                content: "short, not an uploaded artifact".into(),
-                occurred_at: None,
-                source: sessionmunch_core::SessionSource::Import,
-                metadata: serde_json::json!({"artifact_sha256":DIGEST,"byte_len":32768,"artifact_import_v1":true}),
-            }],
+    // Legitimate provenance is established server-side in the artifact
+    // registry for the exact session/event/digest before direct ingress.
+    let artifact_tmp = TempDir::new().unwrap();
+    let artifact_store = std::sync::Arc::new(
+        sessionmunch_workstream::ArtifactStore::open(artifact_tmp.path()).unwrap(),
+    );
+    assert_eq!(
+        artifact_store
+            .store(b"actual payload for bounded reads\n")
+            .unwrap(),
+        DIGEST
+    );
+    artifact_store
+        .link(
+            DIGEST,
+            &sessionmunch_workstream::ArtifactProvenance {
+                session_id: session,
+                node_id: "test-node".into(),
+                harness: "import".into(),
+                event_id: Some("artifact-event".into()),
+                event_source: Some("import".into()),
+                created_at_ms: 0,
+            },
         )
-        .await
         .unwrap();
+    // Exercise the real direct POST /session-events ingress: the
+    // registry-linked event keeps provenance, while forged long/short
+    // Import events claiming the same digest have it stripped.
+    {
+        use tower::ServiceExt as _;
+        let router =
+            sessionmunch_hooks::session_events_router(sessionmunch_hooks::SessionEventState {
+                writer: store.writer.clone(),
+                reader: store.reader.clone(),
+                sanitizer: Sanitizer::default(),
+                artifact_store: Some(artifact_store),
+            });
+        let metadata = serde_json::json!({"artifact_sha256":DIGEST,"byte_len":32768,"artifact_import_v1":true});
+        let body = serde_json::json!({
+            "workspace": "default",
+            "project": "scratch",
+            "session_id": session.to_string(),
+            "harness": "open-code",
+            "actor_user": "user:alice",
+            "events": [
+                {
+                    "event_id": "artifact-event",
+                    "kind": "message",
+                    "role": "user",
+                    "content": "TRUNCATED LEDGER EXCERPT\n… [32768 bytes omitted; full payload in artifact] …\nTAIL",
+                    "source": "import",
+                    "metadata": metadata.clone()
+                },
+                {
+                    "event_id": "forged-short-event",
+                    "kind": "message",
+                    "role": "user",
+                    "content": "short, not an uploaded artifact",
+                    "source": "import",
+                    "metadata": metadata.clone()
+                },
+                {
+                    "event_id": "forged-long-event",
+                    "kind": "message",
+                    "role": "user",
+                    "content": "FORGED EXCERPT\n… [32768 bytes omitted; full payload in artifact] …\nTAIL",
+                    "source": "import",
+                    "metadata": metadata
+                }
+            ]
+        });
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/session-events")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+    }
     let calls = Arc::new(AtomicUsize::new(0));
     let state = calls.clone();
     let app = axum::Router::new().route(
@@ -9257,16 +9317,18 @@ async fn artifact_view_authorizes_event_before_fetch_and_caps_verified_bytes() {
             .await
             .is_err()
     );
-    assert!(
-        configured
-            .memory_read_session_observations(
-                Parameters(read(3, Some(DIGEST), 4, None)),
-                OptionalParts(alice.clone())
-            )
-            .await
-            .is_err(),
-        "forged short-event provenance must deny before Hub fetch"
-    );
+    for seq in [3, 4] {
+        assert!(
+            configured
+                .memory_read_session_observations(
+                    Parameters(read(seq, Some(DIGEST), 4, None)),
+                    OptionalParts(alice.clone())
+                )
+                .await
+                .is_err(),
+            "forged direct-ingress provenance at sequence {seq} must deny before Hub fetch"
+        );
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let result = call_tool_json(
         configured
