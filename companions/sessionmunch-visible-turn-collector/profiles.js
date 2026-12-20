@@ -55,8 +55,8 @@ globalThis.__sessionmunchProfiles = {
     conversationIdPattern: "^/(?:u/\\d+/)?app/([A-Za-z0-9_-]+)/?$",
     pathOnly: true,
     roleSelectors: {
-      user: "user-query .query-text",
-      assistant: "model-response .markdown.markdown-main-panel",
+      user: "user-query",
+      assistant: "model-response .model-response-text",
     },
     // Provisional-only: never derive canonical identity for Gemini.
     messageIdResolver() { return null; },
