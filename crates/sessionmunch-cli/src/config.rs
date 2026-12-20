@@ -41,6 +41,19 @@ pub const DEFAULT_WORKSPACE: &str = sessionmunch_core::DEFAULT_WORKSPACE_NAME;
 /// Defensive project fallback used only when no cwd/project is available.
 pub const DEFAULT_PROJECT: &str = sessionmunch_core::DEFAULT_PROJECT_NAME;
 
+/// Which reranker `memory_query` uses, parsed from the `reranker` config
+/// field / `SESSIONMUNCH_RERANKER`.
+///
+/// `None` is the unset default. `Llm` requires a configured LLM provider
+/// at serve time. `Jev` is accepted by config only; the reranker wiring
+/// lands in a later slice (A2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RerankerChoice {
+    None,
+    Llm,
+    Jev,
+}
+
 /// Config-file representation of retention settings.
 ///
 /// The breadth coefficient lives here rather than expanding the public
@@ -316,13 +329,14 @@ pub struct Config {
     /// `?flavor=gemini` marker on the MCP URL is the equivalent opt-in for one
     /// client.
     pub gemini_safe_schemas: bool,
-    /// Opt-in post-RRF reranker for `memory_query`. Only `"llm"` is
-    /// supported: LLM-as-judge over the configured LLM provider, so it
-    /// requires `SESSIONMUNCH_LLM_PROVIDER` too. Off by default — it puts
-    /// an LLM call on the search hot path, trading latency for recall
-    /// at the top of the ranking. On any error or timeout the query
-    /// preserves the fused, authority-adjusted order. Set with
-    /// `SESSIONMUNCH_RERANKER=llm`.
+    /// Opt-in post-RRF reranker for `memory_query`. Supported choices:
+    /// `"llm"` (LLM-as-judge over the configured LLM provider, so it
+    /// requires `SESSIONMUNCH_LLM_PROVIDER` too) and `"jev"` (the Jev
+    /// reranker; accepted here, wiring lands in A2). Off by default - it
+    /// puts an LLM call on the search hot path, trading latency for
+    /// recall at the top of the ranking. On any error or timeout the
+    /// query preserves the fused, authority-adjusted order. Set with
+    /// `SESSIONMUNCH_RERANKER=llm` or `SESSIONMUNCH_RERANKER=jev`.
     pub reranker: Option<String>,
     /// Optional embedding provider (`openai`, `voyage`, `google` / `gemini`,
     /// or `openai-compat`).
@@ -1585,22 +1599,23 @@ impl Config {
         ))
     }
 
-    /// Whether the operator opted into post-RRF reranking.
+    /// Which reranker the operator opted into via `SESSIONMUNCH_RERANKER`.
     ///
     /// Unknown values are rejected loudly at *startup* rather than
-    /// silently disabling the feature — a typo'd `SESSIONMUNCH_RERANKER`
+    /// silently disabling the feature - a typo'd `SESSIONMUNCH_RERANKER`
     /// should not look like "reranking is on" in the operator's head
     /// while eligible queries keep their normal ranking.
     ///
     /// # Errors
     /// Returns [`LlmError::NotConfigured`] for any value other than
-    /// `llm` (case-insensitive) or empty.
-    pub fn reranker_choice(&self) -> LlmResult<bool> {
+    /// `llm` or `jev` (case-insensitive) or empty.
+    pub fn reranker_choice(&self) -> LlmResult<RerankerChoice> {
         match non_empty(self.reranker.as_deref()).map(str::to_ascii_lowercase) {
-            None => Ok(false),
-            Some(v) if v == "llm" => Ok(true),
+            None => Ok(RerankerChoice::None),
+            Some(v) if v == "llm" => Ok(RerankerChoice::Llm),
+            Some(v) if v == "jev" => Ok(RerankerChoice::Jev),
             Some(other) => Err(LlmError::NotConfigured(format!(
-                "SESSIONMUNCH_RERANKER={other} is not supported (only `llm`)"
+                "SESSIONMUNCH_RERANKER={other} is not supported (only `llm` and `jev`)"
             ))),
         }
     }
@@ -2557,14 +2572,21 @@ mod tests {
                 reranker: value.map(str::to_string),
                 ..Config::default()
             };
-            assert!(!cfg.reranker_choice().unwrap());
+            assert_eq!(cfg.reranker_choice().unwrap(), RerankerChoice::None);
         }
         for value in ["llm", "LLM", " LlM "] {
             let cfg = Config {
                 reranker: Some(value.into()),
                 ..Config::default()
             };
-            assert!(cfg.reranker_choice().unwrap());
+            assert_eq!(cfg.reranker_choice().unwrap(), RerankerChoice::Llm);
+        }
+        for value in ["jev", "JEV", " JEv "] {
+            let cfg = Config {
+                reranker: Some(value.into()),
+                ..Config::default()
+            };
+            assert_eq!(cfg.reranker_choice().unwrap(), RerankerChoice::Jev);
         }
         let cfg = Config {
             reranker: Some("cross-encoder".into()),
