@@ -1441,3 +1441,27 @@ impl ReaderPool {
         }).await
     }
 }
+
+impl ReaderPool {
+    /// Authorize one imported artifact by event, home, and strict owner.
+    pub async fn scoped_artifact_digest(
+        &self,
+        session_id: SessionId,
+        sequence: i64,
+        ws: WorkspaceId,
+        proj: ProjectId,
+        owner: OwnerFilter,
+    ) -> StoreResult<Option<String>> {
+        self.with_conn(move |conn| {
+            crate::session_events::scoped_artifact_digest(
+                conn,
+                &session_id,
+                sequence,
+                &ws,
+                &proj,
+                &owner,
+            )
+        })
+        .await
+    }
+}

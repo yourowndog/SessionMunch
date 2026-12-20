@@ -771,10 +771,10 @@ pub(super) const SESSION_EVIDENCE_CONTENT_CHARS: usize = 1_200;
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub(super) struct ReadSessionObservationsArgs {
-    /// Navigation handle from query/search: session:<uuid>.
+    /// Navigation handle: session:<uuid>, or artifact:<uuid>:<sequence>:<sha256> for view=artifact.
     #[serde(default)]
     pub(super) handle: Option<String>,
-    /// observations (default), digest, timeline, or neighbors.
+    /// observations (default), digest, timeline, neighbors, or artifact.
     #[serde(default)]
     pub(super) view: Option<String>,
     /// Exclusive event sequence cursor for timeline.
@@ -783,6 +783,15 @@ pub(super) struct ReadSessionObservationsArgs {
     /// Event sequence from a query/search hit; required for view=neighbors.
     #[serde(default)]
     pub(super) center_sequence: Option<i64>,
+    /// Exact imported event sequence for view=artifact.
+    #[serde(default)]
+    pub(super) artifact_sequence: Option<i64>,
+    /// Optional expected SHA-256; mismatch denies the read.
+    #[serde(default)]
+    pub(super) artifact_sha256: Option<String>,
+    /// Returned artifact bytes (default 4096, capped at 16384).
+    #[serde(default)]
+    pub(super) artifact_max_bytes: Option<usize>,
     /// Session id (UUID) to read, typically taken from a `memory_query`
     /// raw hit, `memory_briefing`, or an admin session listing. Omit to
     /// read the most recent COMPLETED session visible to you in the

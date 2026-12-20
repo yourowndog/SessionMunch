@@ -991,6 +991,17 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
         .with_per_user_slots(config.slots.per_user)
         .with_strip_root_combinators(config.strip_root_combinators)
         .with_gemini_safe_schemas(config.gemini_safe_schemas);
+    // Never use an anonymous/default endpoint to serve artifact bytes.
+    if let Some(url) = config.cluster.central_url() {
+        if let Some(token) = config.cluster.auth_token.as_ref() {
+            use secrecy::ExposeSecret as _;
+            server = server.with_artifact_hub(url, token.expose_secret());
+        }
+    } else {
+        if let Some(token) = config.auth.bearer_token.as_deref() {
+            server = server.with_artifact_hub(&config.server_url, token);
+        }
+    }
     if let Some(e) = embedder.clone() {
         server = server.with_embedder(e);
     }

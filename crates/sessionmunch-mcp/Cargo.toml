@@ -17,6 +17,7 @@ sessionmunch-consolidate.workspace = true
 sessionmunch-llm.workspace = true
 uuid.workspace = true
 sessionmunch-store.workspace = true
+sessionmunch-workstream.workspace = true
 sessionmunch-wiki.workspace = true
 anyhow.workspace = true
 flate2.workspace = true
