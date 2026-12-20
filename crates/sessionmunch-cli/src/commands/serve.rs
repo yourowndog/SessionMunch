@@ -2360,9 +2360,8 @@ fn configure_consolidator(
                 );
             }
             RerankerChoice::Jev => {
-                info!(
-                    "SESSIONMUNCH_RERANKER=jev requested, but Jev reranker wiring lands in A2; reranking disabled"
-                );
+                info!("provider-free Jev memory_query reranking enabled");
+                server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
             }
         }
         return Ok(ConsolidatorSetup {
@@ -2406,14 +2405,10 @@ fn configure_consolidator(
         ),
     );
     server = server.with_consolidator_arc(wiki.clone(), llm.clone(), consolidator.clone());
-    // Optional post-RRF reranking rides on the same provider, so it is
-    // only reachable once an LLM is configured at all. Off unless the
-    // operator asked for it: it puts an LLM call on the memory_query
-    // hot path.
+    // Jev runs without provider calls; Llm judges via the configured provider.
     if want_reranker == RerankerChoice::Jev {
-        info!(
-            "SESSIONMUNCH_RERANKER=jev requested, but Jev reranker wiring lands in A2; reranking disabled"
-        );
+        info!("provider-free Jev memory_query reranking enabled");
+        server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
     }
     if want_reranker == RerankerChoice::Llm {
         info!(
