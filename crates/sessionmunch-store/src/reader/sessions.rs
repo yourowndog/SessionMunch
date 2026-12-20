@@ -49,6 +49,19 @@ impl ReaderPool {
         .await
     }
 
+    /// Build a bounded, LLM-free digest from a session's evidence. Missing ids return None.
+    /// Callers must check session ownership/scope before exposing this result.
+    ///
+    /// # Errors
+    /// Propagates SQL or pool errors.
+    pub async fn session_digest(
+        &self,
+        session_id: SessionId,
+    ) -> StoreResult<Option<crate::SessionDigest>> {
+        self.with_conn(move |conn| crate::session_digest::session_digest(conn, &session_id))
+            .await
+    }
+
     /// One bounded ascending page of a session's finalized visible turns
     /// strictly after a `(sequence, event_id)` cursor, enforcing scope and
     /// owner server-side. `None` means not visible in this scope.
