@@ -9165,6 +9165,7 @@ async fn artifact_view_authorizes_event_before_fetch_and_caps_verified_bytes() {
                 reader: store.reader.clone(),
                 sanitizer: Sanitizer::default(),
                 artifact_store: Some(artifact_store),
+                allow_insecure_no_auth: false,
             });
         let metadata = serde_json::json!({"artifact_sha256":DIGEST,"byte_len":32768,"artifact_import_v1":true});
         let body = serde_json::json!({

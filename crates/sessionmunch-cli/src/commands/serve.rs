@@ -1223,11 +1223,18 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
             // direct session-event ingress.
             let artifact_root = config.data_dir.join("artifacts");
             let artifact_store = std::sync::Arc::new(ArtifactStore::open(&artifact_root)?);
+            let allow_unauth_replay = args.allow_insecure_no_auth
+                && config
+                    .auth
+                    .bearer_token
+                    .as_deref()
+                    .is_none_or(|t| t.trim().is_empty());
             let session_events = session_events_router(sessionmunch_hooks::SessionEventState {
                 writer: store.writer.clone(),
                 reader: store.reader.clone(),
                 sanitizer: sanitizer.clone(),
                 artifact_store: Some(artifact_store.clone()),
+                allow_insecure_no_auth: allow_unauth_replay,
             });
             let artifacts = artifacts_router(sessionmunch_hooks::ArtifactState {
                 store: artifact_store,

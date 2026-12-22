@@ -68,6 +68,9 @@ pub struct SessionEventState {
     pub sanitizer: Sanitizer,
     /// Artifact store used to verify imported artifact provenance links.
     pub artifact_store: Option<std::sync::Arc<ArtifactStore>>,
+    /// Allow anonymous scoped replay/catalog reads when the server was
+    /// explicitly started with `--allow-insecure-no-auth` and no bearer token.
+    pub allow_insecure_no_auth: bool,
 }
 
 /// Build the batch-ingest router. Mounted beside `/hook` and `/workstream/*`,
@@ -100,14 +103,23 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     api_failure(status, message).into_response()
 }
 
-fn require_authenticated_read(level: Option<Extension<AuthLevel>>) -> Result<(), ApiFailure> {
+fn require_authenticated_read(
+    level: Option<Extension<AuthLevel>>,
+    allow_insecure_no_auth: bool,
+) -> Result<(), ApiFailure> {
     let Some(Extension(auth_level)) = level else {
+        if allow_insecure_no_auth {
+            return Ok(());
+        }
         return Err(api_failure(
             StatusCode::UNAUTHORIZED,
             "authenticated bearer identity required for scoped session replay",
         ));
     };
     if matches!(auth_level, AuthLevel::Anonymous) {
+        if allow_insecure_no_auth {
+            return Ok(());
+        }
         return Err(api_failure(
             StatusCode::UNAUTHORIZED,
             "authenticated bearer identity required for scoped session replay",
@@ -321,7 +333,7 @@ async fn list_scoped_sessions(
     actor: Option<Extension<ActorContext>>,
     Query(query): Query<ScopedSessionsQuery>,
 ) -> Response {
-    if let Err(response) = require_authenticated_read(level) {
+    if let Err(response) = require_authenticated_read(level, state.allow_insecure_no_auth) {
         return response.into_response();
     }
     let workspace = match state
@@ -397,7 +409,7 @@ async fn visible_turns(
     actor: Option<Extension<ActorContext>>,
     Query(query): Query<VisibleTurnsQuery>,
 ) -> Response {
-    if let Err(response) = require_authenticated_read(level) {
+    if let Err(response) = require_authenticated_read(level, state.allow_insecure_no_auth) {
         return response.into_response();
     }
     let Ok(session_id) = SessionId::from_str(session_id.trim()) else {
@@ -572,6 +584,7 @@ mod tests {
             reader: store.reader.clone(),
             sanitizer: Sanitizer::default(),
             artifact_store: None,
+            allow_insecure_no_auth: false,
         }
     }
 
@@ -1066,6 +1079,37 @@ mod tests {
         assert_eq!(data["sessions"][0]["session_id"], sid);
         assert_eq!(data["sessions"][0]["native_session_id"], "nat-123");
         assert_eq!(data["sessions"][0]["max_sequence"], 1);
+
+        // When --allow-insecure-no-auth is explicitly enabled, anonymous callers
+        // can read replay and session catalog on the private tailnet.
+        let mut insecure_state = state.clone();
+        insecure_state.allow_insecure_no_auth = true;
+        for level in [None, Some(Extension(AuthLevel::Anonymous))] {
+            let r1 = visible_turns(
+                State(insecure_state.clone()),
+                Path(sid.clone()),
+                level,
+                None,
+                Query(query("private-history", "hosted", None)),
+            )
+            .await;
+            assert_eq!(r1.status(), StatusCode::OK);
+
+            let r2 = list_scoped_sessions(
+                State(insecure_state.clone()),
+                level,
+                None,
+                Query(ScopedSessionsQuery {
+                    workspace: "private-history".into(),
+                    project: "hosted".into(),
+                    harness: None,
+                    native_session_id: None,
+                    limit: None,
+                }),
+            )
+            .await;
+            assert_eq!(r2.status(), StatusCode::OK);
+        }
     }
 
 }

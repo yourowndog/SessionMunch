@@ -33,6 +33,7 @@ fn make_router(store: &Store, token: Option<&str>) -> Router {
         reader: store.reader.clone(),
         sanitizer: sessionmunch_core::Sanitizer::default(),
         artifact_store: None,
+        allow_insecure_no_auth: false,
     };
     let auth = Arc::new(AuthState::new(token.map(str::to_string)));
     Router::new()

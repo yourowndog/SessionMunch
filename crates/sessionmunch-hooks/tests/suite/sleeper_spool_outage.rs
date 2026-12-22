@@ -58,6 +58,7 @@ impl Sleeper {
             reader: store.reader.clone(),
             sanitizer: Sanitizer::default(),
             artifact_store: None,
+            allow_insecure_no_auth: false,
         };
         let app = session_events_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -409,6 +410,7 @@ async fn spool_survives_process_restart_mid_drain() {
         reader: store.reader.clone(),
         sanitizer: Sanitizer::default(),
         artifact_store: None,
+        allow_insecure_no_auth: false,
     };
     let app = session_events_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -446,6 +448,7 @@ async fn spool_survives_process_restart_mid_drain() {
         reader: store.reader.clone(),
         sanitizer: Sanitizer::default(),
         artifact_store: None,
+        allow_insecure_no_auth: false,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
