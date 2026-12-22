@@ -14,7 +14,7 @@
 // (see README.md).
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +99,12 @@ class Cdp {
 /** Launch an isolated headless browser; returns { cdp, close, profileDir }. */
 export async function launch(executable, { args = ISOLATION_FLAGS, prepareProfile = () => {} } = {}) {
   const profileDir = mkdtempSync(join(tmpdir(), "sm-visible-turn-collector-"));
+  // Full Chromium may ignore the headless-shell flag. Pin the same
+  // WebRTC restriction in this disposable test profile before startup.
+  mkdirSync(join(profileDir, "Default"), { recursive: true });
+  writeFileSync(join(profileDir, "Default", "Preferences"),
+    JSON.stringify({ webrtc: { ip_handling_policy: "disable_non_proxied_udp" } }),
+    { mode: 0o600, flag: "wx" });
   prepareProfile(profileDir);
   // No display server: headless only, and nothing inherited from a desktop.
   const env = { ...process.env };
@@ -120,11 +126,11 @@ export async function launch(executable, { args = ISOLATION_FLAGS, prepareProfil
       } finally {
         if (child.exitCode === null) child.kill("SIGKILL");
         await exited;
-        rmSync(profileDir, { recursive: true, force: true });
+        rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         // Helper processes can recreate cache dirs just after the main
         // process exits; remove again once they have settled.
         await new Promise((r) => setTimeout(r, 500));
-        rmSync(profileDir, { recursive: true, force: true });
+        rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
     },
   };
