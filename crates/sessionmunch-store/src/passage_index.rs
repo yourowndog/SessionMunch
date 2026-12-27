@@ -185,11 +185,33 @@ pub struct CreatedPassage {
 ///
 /// # Errors
 /// Returns [`StoreError::DatabaseError`] if any SQL operation fails.
-/// Prepend page title and heading breadcrumb for embedding quality while keeping
+const BOILERPLATE_EMBED_TITLE_PREFIXES: &[&str] = &[
+    "## herdr-board system instructions",
+    "<recommended_plugins>",
+    "\"[system]",
+    "[system]",
+    "use the terminal tool to run pwd",
+    "<command-name>",
+    "<system_message>",
+];
+
+fn is_boilerplate_embed_title(title: &str) -> bool {
+    let lower = title.trim_start().to_ascii_lowercase();
+    BOILERPLATE_EMBED_TITLE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Prepend clean page title and heading breadcrumb for embedding quality while keeping
 /// `page_passages.text` verbatim for span offsets and FTS display.
 #[must_use]
 pub fn format_passage_embed_text(page_title: &str, heading_path_json: &str, text: &str) -> String {
-    let title = page_title.trim();
+    let raw_title = page_title.trim();
+    let title = if is_boilerplate_embed_title(raw_title) {
+        ""
+    } else {
+        raw_title
+    };
     let heading_crumb = serde_json::from_str::<Vec<String>>(heading_path_json)
         .ok()
         .map(|parts| {
@@ -209,6 +231,10 @@ pub fn format_passage_embed_text(page_title: &str, heading_path_json: &str, text
     }
 }
 
+/// Atomically replace all sections and passages for a page version without a title prefix.
+///
+/// # Errors
+/// Returns [`StoreError::DatabaseError`] if any SQL operation fails.
 pub fn replace_page_sections_and_passages(
     tx: &rusqlite::Transaction<'_>,
     page_id: PageId,
@@ -324,4 +350,29 @@ pub fn replace_page_sections_and_passages_with_title(
 /// Convert a section's heading_path Vec<String> to a JSON string for storage.
 fn heading_path_json(section: &sections::Section) -> String {
     serde_json::to_string(&section.heading_path).unwrap_or_else(|_| "[]".to_string())
+}
+
+#[cfg(test)]
+mod embed_text_tests {
+    use super::format_passage_embed_text;
+
+    #[test]
+    fn skips_boilerplate_titles_but_keeps_clean_titles_and_sections() {
+        let dirty = format_passage_embed_text(
+            "## herdr-board system instructions Fresh bounded worker...",
+            r#"["AI summary"]"#,
+            "Fixed passage filter.",
+        );
+        assert_eq!(dirty, "Section: AI summary\n\nFixed passage filter.");
+
+        let clean = format_passage_embed_text(
+            "SessionMunch P3 scorecard",
+            r#"["AI summary", "Segment breakdown"]"#,
+            "Fixed passage filter.",
+        );
+        assert_eq!(
+            clean,
+            "Title: SessionMunch P3 scorecard\nSection: AI summary > Segment breakdown\n\nFixed passage filter."
+        );
+    }
 }
