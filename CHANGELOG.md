@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added POSIX `install.sh` one-line release installer with OS/arch detection
+  and mandatory SHA-256 verification against GitHub Release checksums.
+- Preserved per-segment summaries (`### Segment breakdown`) in multi-segment
+  session consolidation and raised the session decision cap from 3 to 6.
 - Added derived normalized error fingerprints: error-like session events
   carried a deterministic `error_fingerprint` (timestamps, PIDs, hex
   addresses, and absolute paths normalized; MIME types and relative
@@ -17,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed Markdown passage chunking (`split_passages`) to capture all top-level
+  blocks (paragraphs, lists, code blocks, tables, blockquotes, HTML blocks)
+  instead of paragraphs only, recovering dropped `## AI summary` bullet lists
+  and skipping heading-only stubs.
+- Added contextual `[Title | Section]` prefixing to passage embeddings with a
+  boilerplate-title guard, cleaned superseded `page_sections` rows inside
+  `upsert_page_in_tx`, filtered `passage_candidates` to `is_latest = 1`,
+  stripped harness boilerplate from `session-card` titles, and reported
+  accurate `streams_active` in scoped passage search.
 - Fixed passage retrieval (`unit="passage"`, scoped and global) returning
   text from superseded, retired, and expired page versions. Those versions
   keep their passage rows, and the passage queries lacked the

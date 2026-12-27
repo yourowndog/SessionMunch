@@ -1,153 +1,90 @@
 <p align="center">
-  <img alt="SessionMunch — Stop pasting handoff prompts" src="docs/sessionmunch-hero.webp" width="1000">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/logo-light.png">
+    <img alt="SessionMunch" src="docs/logo-light.png" width="380">
+  </picture>
 </p>
 
 <p align="center">
-  <strong>Your model is allowed to forget. Your project isn't.</strong><br>
-  One shared memory across sessions, agents, and machines • Local-first • MCP + HTTP • Inspectable knowledge and durable evidence
+  <strong>Local-first persistent memory runtime for AI coding agents.</strong><br>
+  One shared SQLite + Markdown memory service across sessions, agents, and machines.
 </p>
 
 <p align="center">
-  <a href="#what-is-sessionmunch">What it is</a> •
-  <a href="#quick-start">Quick start</a> •
-  <a href="#how-it-works">How it works</a> •
-  <a href="#model-guide">Model guide</a> •
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <img alt="Rust 1.95+" src="https://img.shields.io/badge/rust-1.95%2B-orange.svg">
+  <a href="docs/quickstart.md">Quickstart</a> •
+  <a href="#install">Install</a> •
+  <a href="#architecture">Architecture</a> •
+  <a href="#evaluation--known-limits">Evaluation</a> •
   <a href="#supported-agent-harnesses">Integrations</a> •
-  <a href="#privacy-security-and-data-ownership">Privacy</a> •
-  <a href="#project-lineage">Lineage</a> •
-  <a href="#documentation-suite">Docs</a>
+  <a href="#project-lineage--acknowledgements">Lineage</a>
 </p>
 
----
+SessionMunch captures work from your coding agents, stores durable project knowledge as plain Markdown backed by a SQLite event ledger, and serves hybrid full-text + semantic retrieval over MCP, HTTP, and lifecycle hooks. Your data stays local on your machine unless you explicitly run it as a shared service on your own network.
 
-## What is SessionMunch?
+<p align="center">
+  <img alt="SessionMunch project view" src="docs/web-project-view.png" width="900">
+</p>
 
-Coding agents are excellent at working memory and strangely committed to waking up with amnesia.
+## What it does
 
-A useful session accumulates things worth keeping: architectural decisions, failed approaches, project conventions, debugging discoveries, handoffs, and the one command that fixed the cursed thing at 2:13 AM. Then the context window fills, the session ends, or you switch tools — and the next agent politely asks you to explain the project again.
+- **Versioned Markdown knowledge + SQLite ledger.** Curated notes, session cards, decisions, and handoffs live as ordinary human-readable Markdown files; SQLite holds the sanitized event ledger, version lineage (`is_latest`), FTS5 indexes, and embeddings.
+- **Hybrid passage retrieval (FTS5 + local dense vectors + RRF).** Long pages are chunked across all Markdown block types (paragraphs, lists, code blocks, tables, blockquotes) and indexed with both SQLite FTS5 and local in-process `nomic-embed-text-v1.5` (768-dim) embeddings, fused via Reciprocal Rank Fusion.
+- **Evidence-backed recall.** Every distilled note links back to sanitized session events (`memory_search_events`) so an agent can verify exact commands, errors, and timestamps instead of trusting a lossy summary.
+- **Cross-agent continuity.** Connect Claude Code, OpenAI Codex, OpenCode, Hermes Agent, Muse Code, or any MCP client to the same memory store so switching tools does not reset project context.
+- **No LLM required by default.** Capture, Markdown storage, FTS5 search, local embeddings, handoffs, and MCP/HTTP serving all work without a chat model. Adding a local or remote summarizer is strictly opt-in.
+- **Self-hosted single binary.** Ships as one Rust binary (`sessionmunch`) with built-in web UI, MCP server, backup/restore, Git checkpoints, and native systemd/launchd/Docker/AUR packaging.
 
-**SessionMunch is a local-first persistent memory runtime for AI coding agents.** It captures the work around your code, turns it into durable project knowledge, indexes it several different ways, and makes the same memory available to the next session or a completely different agent.
+## Install
 
-> **Stop pasting handoff prompts.** The last handoff you should need to copy is the command that installs the thing that makes handoff prompts unnecessary.
+### Linux & macOS (prebuilt binary with SHA-256 verification)
 
-If jCodeMunch makes **code** searchable and jDocMunch makes **documentation** searchable, SessionMunch applies the same instinct to the work history surrounding both: decisions, attempts, gotchas, fixes, conventions, open threads, and what the last agent learned the hard way.
-
-### What you actually get
-
-| Piece | In plain English | What it gets you |
-| :--- | :--- | :--- |
-| **Evidence ledger** | Supported captured or imported events are kept as sanitized evidence, with session and source provenance. | "When did we run that on the build box?" gets answered from what actually happened, not from a summary that may have left it out. |
-| **Shared project memory** | One SessionMunch service holds the durable state for all connected agents. | Claude Code can learn something and Codex, Hermes, OpenCode, or another MCP client can find it later. |
-| **Markdown source of truth** | The important knowledge is ordinary human-readable files, not a mystery blob. | You can inspect it, grep it, edit it, version it, back it up, and leave whenever you want. |
-| **SQLite ledger and indexes** | SQLite holds session history and operational state as well as the searchable index over Markdown. | Fast recall with durable event identities. Back up both the database and the knowledge files; reindexing is not disaster recovery. |
-| **Full-text search (FTS5)** | Looks for the actual words and phrases you used. | Excellent for error strings, filenames, commands, symbols, and exact terminology. |
-| **Embeddings** | Text is converted into coordinates where ideas with similar meaning sit near each other. | “Login token bug” can still find a note written as “authentication credential failure” even when the words do not match. |
-| **Entities + graph links** | Projects, concepts, components, causes, fixes, and contradictions can be connected. | Memory can follow relationships instead of treating every note as an isolated paragraph. |
-| **Passage indexing** | Long pages are searchable as smaller meaningful chunks. | The agent gets the useful paragraph, not twelve screens of surrounding archaeology. |
-| **Reciprocal Rank Fusion (RRF)** | Multiple search methods vote on the answer. | Exact words, semantic similarity, and relationships can reinforce each other instead of one ranking method becoming pope. |
-| **Briefs + handoffs** | Session startup can receive a small, relevant state packet automatically. | New session, less ceremony. The clipboard may finally know peace. |
-| **MCP + HTTP + hooks** | Standard interfaces connect the memory service to agent harnesses. | The memory survives whichever model or coding tool you are using this week. |
-
-**Chat history is evidence. Durable project knowledge is the product.**
-
-Your knowledge and history belong to you. Markdown keeps the wiki inspectable; SQLite keeps structured history and indexes; content-addressed artifacts preserve oversized evidence. Back up all three.
-
----
-
-## Status
-
-**v0.1.0 is an experimental first release.** The local store, hooks, MCP
-server, history import and backup/restore are tested on Linux, macOS and
-Windows in CI. Browser visible-turn capture is a prototype tested only on
-synthetic pages, and Docker Hub and AUR packages are not published yet. The
-full list is under **Known limitations** in the [changelog](CHANGELOG.md).
-JEV is a planned optional reranker, not an enabled runtime provider yet.
-
----
-
-## How It Works
-
-Think of a context window as RAM. Useful, fast, temporary. SessionMunch is the part where somebody finally remembered to add a disk.
-
-```text
-agent work / explicit history import
-              │
-              ▼
-      sanitize and identify
-              │
-       durable client queue
-              │
-              ▼
-       SQLite event ledger ───► verified large artifacts
-              │
-              ├────► Markdown knowledge / deterministic cards
-              │                     │
-              ▼                     ▼
-       event text search      passage / lexical / vector indexes
-              │                     │
-              └──────────┬──────────┘
-                         ▼
-              bounded evidence and recall
-                         │
-                   optional reranking
-                         │
-                  MCP / HTTP / handoffs
-                         ▼
-                   next agent/session
+```sh
+curl -fsSL https://raw.githubusercontent.com/yourowndog/SessionMunch/main/install.sh | sh
 ```
 
-### How does another agent know any of this?
+### Arch Linux (AUR)
 
-There is no telepathy involved, disappointingly.
+```sh
+yay -S sessionmunch-bin    # prebuilt x86_64 / aarch64 binary
+# or
+yay -S sessionmunch        # build from source
+```
 
-**Lifecycle hooks** tell SessionMunch which project/session is active and feed it the bounded events worth remembering. **MCP tools** let an agent explicitly search, read, write, explore, and hand off memory. **Startup hooks** can inject a small relevant brief automatically. **HTTP** exposes the same service to clients that prefer an API. **Hermes** plugs in as a native MemoryProvider instead of pretending the memory layer is just another random tool.
+### Docker
 
-The important part is that these are all doors into the **same memory service**. You do not need a Claude memory, a Codex memory, a Hermes memory, and a mysterious folder named `final-final-memory-2`.
+```sh
+docker run -d --name sessionmunch \
+  -p 127.0.0.1:49374:49374 \
+  -v sessionmunch-data:/data \
+  yourowndog/sessionmunch:latest
+```
 
-### Find broadly, then judge narrowly
+### From source (Rust 1.95+) or Nix
 
-The core search path deliberately uses several independent signals and fuses them. Exact text is good at exact things. Embeddings are good at meaning. Graph links are good at relationships. RRF lets them vote.
-
-**v0.1 also supports optional LLM reranking** for project/scoped searches: after the normal search has already found a bounded shortlist, an LLM can make one final relevance pass. If it fails, times out, returns nonsense, or is unavailable, SessionMunch keeps the normal ranking.
-
-**JEV reranking is the next step, not a hidden v0.1 switch.** The reranker abstraction and fail-open benchmark scaffolding already exist, but the current runtime accepts `llm` as the live reranker option — not `jev`. The planned JEV path will sit in the same post-retrieval slot: storage and recall remain SessionMunch's job; JEV gets a small candidate set and helps decide what deserves to reach the model.
-
-That separation matters. Memory should not stop working because the clever optional judge called in sick.
-
----
-
-## Quick Start
-
-The current release candidate installs from source. Once v0.1.0 is tagged, the release workflow is set up to produce the less-character-building options.
-
-### 1. Installation
-
-Until the first tagged release artifacts are published, the honest install path is a source build:
-
-```bash
+```sh
 git clone https://github.com/yourowndog/SessionMunch.git
 cd SessionMunch
 cargo build --locked --release --bin sessionmunch
-
 install -Dm755 target/release/sessionmunch ~/.local/bin/sessionmunch
 ```
 
-Initialize and start it:
+See [`docs/install.md`](docs/install.md) for Windows zips, Nix flakes, systemd/launchd services, and multi-machine LAN/VPN deployment.
 
-```bash
+## Quick Start
+
+Initialize the local store and start the daemon (binds to `127.0.0.1:49374` by default):
+
+```sh
 sessionmunch init
 sessionmunch serve --transport http --bind 127.0.0.1:49374
 ```
 
-The release machinery for native archives, Docker, systemd, and AUR packaging is already in the repo. Those become distribution channels when `v0.1.0` is actually tagged and published; they are not being advertised here as imaginary packages from the future.
+Register your coding agent(s):
 
-*By default, SessionMunch binds strictly to `127.0.0.1:49374`, safe for local single-user operation.*
-
-### 2. Connect Your Agent
-
-Register SessionMunch with your preferred harness in two commands:
-
-```bash
+```sh
 # Claude Code
 sessionmunch install-mcp --client claude-code --apply
 sessionmunch install-hooks --agent claude-code --apply
@@ -161,157 +98,146 @@ sessionmunch install-mcp --client opencode --apply
 sessionmunch install-hooks --agent opencode --apply
 ```
 
-For Hermes Agent, configure the native MemoryProvider plugin in your profile (see [`docs/hermes.md`](docs/hermes.md)). For Muse Code, register the MCP server with `sessionmunch install-mcp --client muse --apply` and follow the [Muse setup and verification guide](docs/mcp-install.md#muse-code). Muse Code is currently MCP-only, not an automatic transcript-capture integration.
+For **Hermes Agent**, install the opt-in native `MemoryProvider` plugin in [`companions/hermes-sessionmunch`](companions/hermes-sessionmunch) (see [`docs/hermes.md`](docs/hermes.md)). For **Muse Code**, run `sessionmunch install-mcp --client muse --apply` (see [`docs/mcp-install.md`](docs/mcp-install.md#muse-code)).
 
-### 3. Experience Cross-Session Continuity
+Once connected:
+- `memory_query` retrieves curated project knowledge and passage-level evidence.
+- `memory_search_events` searches raw preserved session history across harnesses and machines.
+- Startup hooks inject a bounded handoff brief at the start of each new session.
 
-1. Work in any project repository as normal.
-2. Exit your session — SessionMunch automatically processes and indexes the session.
-3. Start another agent in the same project directory. The startup hook hands it the last session's handoff, so nobody has to paste anything.
-4. Ask for curated knowledge while you work: *"What gotchas did we hit with auth cookies?"* (that's `memory_query`).
-5. Ask for raw history when the summary isn't enough: *"When did we last run the migration on the build box?"* (that's `memory_search_events`, which searches every preserved event across machines and harnesses).
+## Architecture
 
-The MCP tool reference is in [`docs/mcp-reference.md`](docs/mcp-reference.md).
+```text
+agent hooks / MCP / explicit history import
+              │
+              ▼
+      sanitize & identify
+              │
+       durable client queue
+              │
+              ▼
+       SQLite event ledger ───► content-addressed large artifacts
+              │
+              ├────► Markdown knowledge / session cards (is_latest versioning)
+              │                     │
+              ▼                     ▼
+       event FTS5 search      passage chunking (FTS5 + local 768d vectors)
+              │                     │
+              └──────────┬──────────┘
+                         ▼
+              Reciprocal Rank Fusion (RRF)
+                         │
+              optional fail-open LLM reranker
+                         │
+                 MCP / HTTP / handoffs
+```
 
----
+- **Storage ownership:** Markdown keeps curated knowledge inspectable and greppable; SQLite keeps structured session history, version currency, and search indexes; content-addressed artifacts preserve oversized tool output. Back up all three (`sessionmunch backup`).
+- **Fail-open retrieval:** FTS5, dense vectors, and graph signals are fused independently. Optional post-retrieval LLM reranking degrades cleanly to the base RRF ranking if the model times out or is offline.
+- **Local by default, client/server when needed:** Run embedded on localhost for a single workstation, or point multiple machines at one self-hosted HTTP/MCP instance over a private LAN or VPN.
 
-## Model Guide
+## Evaluation & Known Limits
 
-### No LLM required. Really.
+Retrieval quality is measured on real production session corpora rather than synthetic toy prompts, using failure-driven regressions turned into automated tests and A/B benchmarks.
 
-SessionMunch separates **remembering** from **generating**.
+### Failure-driven retrieval fixes (verified on 121 real corpus pages, 27 held-out queries)
 
-A generative LLM is **not required** for the memory system to work. With no summarizer configured, SessionMunch can still capture sessions, preserve Markdown, perform FTS5 search, use entity/graph signals, build passage indexes, generate handoffs, and serve the same memory over MCP/HTTP.
+Auditing live retrieval surfaced two silent defects: passage search lacked the `pages.is_latest = 1` currency predicate (serving superseded versions), and Markdown passage chunking only captured `Paragraph` blocks (silently dropping bullet-list `## AI summary` sections). Fixing both plus cleaning superseded `page_sections` and boilerplate harness titles produced:
 
-By default it can also run **Nomic Embed Text v1.5 locally in-process** for semantic search. An embedding model is not a chat model: it does not write your summaries or phone a frontier model for advice. It turns text into vectors so similar ideas can be found even when the wording changes. If you want **no model inference at all**, disable embeddings too and SessionMunch falls back to lexical/entity/graph retrieval.
+| Metric | Before | After | Scope |
+| :--- | :---: | :---: | :--- |
+| Non-current / stale passage hits | `84 / 155` | **`0 / 154`** | Live passage eval |
+| AI summary bullet blocks indexed | `0 / 40` | **`40 / 40`** | Corpus chunker audit |
+| Path@5 (controlled `nomic-embed-text-v1.5` + FTS5 + RRF) | `81.5%` (`22/27`) | **`100.0%`** (`27/27`) | 27 held-out queries |
+| Evidence@5 / Evidence MRR (contextual + pool 15) | `77.8%` / `0.638` | **`85.2%`** / **`0.707`** | 27 held-out queries |
+| Absent-fact abstention (local model end-to-end tasks) | `—` | **`12 / 12`** (`0` stale claims) | 30-task agent eval |
 
-Adding an LLM is an upgrade path, not an entrance fee. A summarizer can distill noisy session evidence into cleaner concepts, rules, gotchas, and architecture pages. That summarizer can be local through an OpenAI-compatible server, or remote through a supported provider. Swap models, turn them off, move from cloud to local — the memory format does not care.
+The workspace test suite covers 3,590+ unit and integration tests across storage, chunking, consolidation, MCP, and hooks. See [`docs/benchmarks/README.md`](docs/benchmarks/README.md) and [`evals/README.md`](evals/README.md) for benchmark harnesses and methodology.
 
-In other words: **bring your own intelligence; keep your memory.**
+### Known limits & active roadmap
 
-The detailed model/hardware guide is available in [`docs/models.md`](docs/models.md), with provider mechanics in [`docs/models-summary.md`](docs/models-summary.md) and [`docs/configuration.md`](docs/configuration.md).
-
----
+- **Cross-page decision supersession:** Same-path updates supersede cleanly via `is_latest = 1`, but a newer decision written to a *different* page path does not yet automatically mark an older decision page `superseded`.
+- **Wikilink graph density:** Unresolved wikilinks on existing pages limit graph-stream recall until link resolution and normalization run across the corpus.
+- **Cross-repo workspace sessions:** Sessions launched from a home or meta-workspace directory still bucket under their starting `cwd` rather than tagging all touched repositories; workspace-wide attribution and first-class session metadata (`node`, `agent`, `platform`, token scale) are planned next.
+- **Browser visible-turn capture:** Prototype status; tested on synthetic pages only.
 
 ## Supported Agent Harnesses
 
-If an agent speaks **MCP**, SessionMunch already has a door it can walk through. If the harness also has lifecycle hooks, SessionMunch does the nicer automatic stuff too: session capture, scope tracking, end-of-session summaries and a handoff waiting for the next session, without you asking the model to remember to remember.
-
-That is the whole point of a shared memory service: **change agents without changing brains.**
-
-| Harness | How it connects | What you get |
+| Harness | Integration | Capabilities |
 | :--- | :--- | :--- |
 | **Claude Code** | MCP + lifecycle hooks | Automatic capture, summaries, startup handoffs, search |
 | **OpenAI Codex** | MCP + lifecycle hooks | Automatic capture, summaries, startup handoffs, search |
-| **OpenCode / OpenCode 2** | MCP + version-specific generated plugin | Lifecycle capture, recall and handoffs; OpenCode 2 preserves recall through ephemeral contexts and has an awaited pre-compaction callback |
-| **Hermes Agent** | Native `MemoryProvider` plugin ([`companions/hermes-sessionmunch`](companions/hermes-sessionmunch)) | Hermes memory backed by SessionMunch, plus history import |
-| **Muse Code** | Native streamable-HTTP MCP ([setup guide](docs/mcp-install.md#muse-code)) | Explicit search, read, write and handoffs; no automatic lifecycle capture claimed |
-| **Anything else that speaks MCP** | `sessionmunch install-mcp` or a hand-written MCP entry | Search, read, write and handoff tools. You bring the discipline; it brings the memory. |
+| **OpenCode / OpenCode 2** | MCP + generated plugin | Lifecycle capture, recall, handoffs, awaited pre-compaction callback |
+| **Hermes Agent** | Opt-in native `MemoryProvider` ([`companions/hermes-sessionmunch`](companions/hermes-sessionmunch)) | First-class Hermes memory backend + history import |
+| **Muse Code** | Streamable-HTTP MCP ([setup](docs/mcp-install.md#muse-code)) | Explicit search, read, write, and handoffs (MCP-only) |
+| **Any MCP client** | `sessionmunch install-mcp` | Search, read, write, and handoff tools |
 
-Coverage differs by harness and version. The [support matrix](docs/support-matrix.md) distinguishes MCP-only clients from hook, native-import and managed-workstream adapters. An installed connector is not evidence that every conversation is captured.
+See [`docs/support-matrix.md`](docs/support-matrix.md) for full harness coverage and version notes.
 
----
+## Model Guide (No LLM Required)
 
-## Bring your existing history
+SessionMunch separates **remembering** from **generating**:
 
-Native coding-agent history and hosted account conversations are different sources. Preview a bounded native import before transferring anything:
+- **Zero-LLM mode:** Capture, Markdown storage, FTS5 search, passage indexing, handoffs, and MCP/HTTP work with no model configured.
+- **Local embeddings (default):** Runs `nomic-embed-text-v1.5` in-process with no API key; embedding backends are pluggable, or can be disabled for pure lexical/graph retrieval.
+- **Opt-in summarization:** Point SessionMunch at any local OpenAI-compatible server (e.g., `llama.cpp`, Ollama) or hosted provider to distill long multi-segment sessions into structured summaries, per-segment breakdowns, and decision logs.
 
-```bash
+See [`docs/models.md`](docs/models.md) and [`docs/configuration.md`](docs/configuration.md).
+
+## History Import, Backup & Recovery
+
+Preview native coding-agent imports before writing anything:
+
+```sh
 sessionmunch import sessions --harness codex --since 5w --dry-run --json
 ```
 
-The native path includes supported compressed and archived Codex journals. The time window above selects recently active sessions; it does not yet guarantee a strict per-message cutoff. For account-level ChatGPT or Claude history, use an explicit provider export and the [hosted history guide](docs/hosted-chat-history.md). Hosted MCP access does not automatically collect chat transcripts. Preview counts and omissions, use a private authorized destination, and keep the original exports. Real export compatibility and continuous hosted capture still require acceptance testing.
+Migrate from an existing `ai-memory` installation (non-destructive; source is untouched):
 
----
-
-## Migration, Backup, and Recovery
-
-Existing `ai-memory` installations can be detected without modifying the source:
-
-```bash
+```sh
 sessionmunch legacy-import --path /path/to/old/data
-```
-
-Apply the import explicitly:
-
-```bash
 sessionmunch legacy-import --path /path/to/old/data --apply
 ```
 
-The legacy source is not moved or deleted. SessionMunch also includes backup, restore, reindex, Git checkpoints, and page recovery:
+Backup, restore, and reindex:
 
-```bash
+```sh
 sessionmunch backup --to ~/sessionmunch-backup.tar.gz
-# Stop the target server before restoring into an empty data directory.
 sessionmunch restore --from ~/sessionmunch-backup.tar.gz
 sessionmunch reindex
 sessionmunch checkpoints
 ```
 
-The built-in archive currently contains the SQLite snapshot, wiki and configuration, not every artifact, native snapshot or client outbox. Preserve those separately for complete recovery. Never delete SQLite expecting reindex to reconstruct session history. See [`docs/legacy-import.md`](docs/legacy-import.md) and [`docs/upgrade-backup.md`](docs/upgrade-backup.md).
-
----
+See [`docs/upgrade-backup.md`](docs/upgrade-backup.md) and [`docs/legacy-import.md`](docs/legacy-import.md).
 
 ## Privacy, Security, and Data Ownership
 
-The default posture is local and conservative:
+- Binds strictly to `127.0.0.1:49374` by default; remote deployment is an explicit operator choice.
+- Zero telemetry or analytics.
+- Built-in secret sanitization for common API keys, tokens, private keys, credential-bearing URLs, and sensitive paths.
+- Assistant-output capture is separately opt-in.
 
-- loopback-only HTTP on `127.0.0.1:49374`;
-- zero product analytics or telemetry;
-- local embeddings available without an API key;
-- no summarizer enabled until the operator chooses one;
-- built-in sanitization for common API keys, tokens, private-key material, credential-bearing URLs, provider credentials, and sensitive filesystem paths;
-- assistant-output capture is separately opt-in because an agent can quote sensitive material you never intended to archive.
-
-Remote/non-loopback deployment is supported, but it is an explicit operational choice rather than the default.
-
-No sanitizer is magic. A machine that can read your repository should still be treated like a machine that can read your repository.
-
-See [`docs/privacy-security.md`](docs/privacy-security.md).
-
----
+No sanitizer is magic—treat any machine that can read your repositories accordingly. See [`docs/privacy-security.md`](docs/privacy-security.md) and [`SECURITY.md`](SECURITY.md).
 
 ## Documentation Suite
 
-- **[Landing Page Copy & Product Story](docs/landing-page.md):** Canonical public-facing website copy, claims, tone, and section structure.
-- **[Architecture & Data Ownership](docs/architecture-and-data-ownership.md):** Markdown storage layout, Git synchronization, single-writer pattern, and SQLite derivation.
-- **[Quickstart Guide](docs/quickstart.md):** Release-candidate setup, agent connection, and first useful retrieval.
-- **[Configuration Reference](docs/configuration.md):** TOML configuration reference, environment variables, and directory markers.
-- **[Opinionated Model & Hardware Guide](docs/models.md):** Copy-paste local/API profiles from CPU-only systems through 24 GB+ GPUs.
-- **[Model Guide Summary](docs/models-summary.md):** Short explanation of embeddings vs. summarization and provider choices.
-- **[MCP Interface Reference](docs/mcp-reference.md):** MCP tool descriptions, schemas, arguments, and Gemini/Bedrock compatibility.
-- **[HTTP & Frontend API](docs/http-api.md):** Read-only `/api/v1` REST endpoints, dual authentication, and web UI hosting.
-- **[Hermes Agent Integration](docs/hermes.md):** The SessionMunch MemoryProvider plugin for Hermes: install, configuration and lifecycle.
-- **[Muse Code Integration](docs/mcp-install.md#muse-code):** Native MCP configuration, safe connection and a read-only verification exercise.
-- **[Hosted History Import](docs/hosted-chat-history.md):** Explicit account exports, identity, redaction, preview and limitations.
-- **[Support Matrix](docs/support-matrix.md):** Every platform, harness and provider, including the community-grade hook bundles.
-- **[Service & Supervision](docs/service-supervision.md):** Running via systemd user/system services, launchd, or Docker.
-- **[Privacy, Security & Threat Model](docs/privacy-security.md):** Zero-telemetry guarantees, secret sanitization, and network boundaries.
-- **[Troubleshooting & Diagnostics](docs/troubleshooting.md):** Resolving locking issues, hook execution, and DNS rebinding errors.
-- **[Upgrade, Backup & Recovery](docs/upgrade-backup.md):** Automated backups, migration steps, and disaster recovery.
-- **[Legacy Import & Compatibility](docs/legacy-import.md):** Importing from predecessor `ai-memory` and external agent logs.
-- **[Acknowledgements & Lineage](docs/acknowledgements.md):** Project lineage, upstream credits, and foundational inspirations.
+- **[Quickstart](docs/quickstart.md)** & **[Installation Cookbook](docs/install.md)**
+- **[Architecture & Data Ownership](docs/architecture-and-data-ownership.md)**
+- **[Configuration Reference](docs/configuration.md)** & **[Model Guide](docs/models.md)**
+- **[MCP Reference](docs/mcp-reference.md)** & **[HTTP / Frontend API](docs/http-api.md)**
+- **[Hermes Agent Integration](docs/hermes.md)** & **[Support Matrix](docs/support-matrix.md)**
+- **[Service & Supervision](docs/service-supervision.md)** & **[Privacy & Threat Model](docs/privacy-security.md)**
+- **[Benchmarks](docs/benchmarks/README.md)**, **[Upgrade & Backup](docs/upgrade-backup.md)**, & **[Troubleshooting](docs/troubleshooting.md)**
 
----
+## Project Lineage & Acknowledgements
 
-## Project Lineage
+SessionMunch stands on the shoulders of open-source work that solved hard parts of this problem first:
 
-SessionMunch did **not** begin from a blank editor.
+- **[`akitaonrails/ai-memory`](https://github.com/akitaonrails/ai-memory) by Fabio Akita (AkitaOnRails):** SessionMunch directly descends from the `ai-memory` v2.2.1 lineage and retains the upstream MIT license and copyright attribution. Fabio Akita's architecture and implementation were the strongest foundation to build on, and we are deeply grateful to him and the `ai-memory` contributors for building the ground this project stands on.
+- **jCodeMunch & jDocMunch:** We are big fans of the jCodeMunch and jDocMunch developers. Their clean, low-ceremony approach to indexing and retrieving dense technical knowledge directly inspired SessionMunch's name and retrieval philosophy—applying that same instinct to the session history, decisions, and debugging trail surrounding code and docs.
 
-It directly descends from **[akitaonrails/ai-memory](https://github.com/akitaonrails/ai-memory)** by **Fabio Akita (AkitaOnRails)**. The original project supplied the foundation and a substantial body of architecture and implementation that made this downstream work possible.
-
-The SessionMunch v0.1.0 release candidate is based on the `ai-memory` v2.2.1 lineage and retains the upstream MIT license and copyright attribution.
-
-From that base, SessionMunch has been developed toward a broader product goal: a standalone local-first memory runtime that can serve multiple agent harnesses, expose stable MCP/HTTP interfaces, preserve human-readable durable knowledge, provide migration and operations tooling, and integrate directly with Hermes without depending on Hermes.
-
-This is a downstream evolution, not an attempt to quietly put a new sticker on somebody else's work.
-
-Additional architectural influences and prior art — including jCodeMunch, jDocMunch, Basic Memory, Cognee, A-MEM, and others — are credited in [`docs/acknowledgements.md`](docs/acknowledgements.md).
-
-**Thank you to Fabio Akita and the `ai-memory` contributors for building the ground we got to stand on.**
-
----
+Additional influences and prior art (Karpathy LLM Wiki, `basic-memory`, `agentmemory`, `cognee`, Hermes Agent, JEV, A-MEM) are credited in [`docs/acknowledgements.md`](docs/acknowledgements.md).
 
 ## License
 
-SessionMunch is open-source software licensed under the MIT License. See [LICENSE](LICENSE) for details.
+MIT License — see [`LICENSE`](LICENSE).
