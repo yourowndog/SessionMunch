@@ -151,10 +151,10 @@ async fn superseded_decision_is_not_served_by_the_dense_stream() {
     let old = f
         .write("decisions/db.md", "# Store\n\nWe chose the alpha engine.")
         .await;
+    f.embed(old, 0.0);
     let current = f
         .write("decisions/db.md", "# Store\n\nWe chose the beta engine.")
         .await;
-    f.embed(old, 0.0);
     f.embed(current, 0.5);
 
     // No lexical match, so every hit comes from the dense stream.

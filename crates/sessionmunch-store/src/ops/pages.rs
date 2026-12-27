@@ -290,16 +290,17 @@ pub fn backfill_sections(
         let tx = conn.transaction()?;
         for (page_id_bytes,) in chunk {
             let page_id = PageId::from_slice(page_id_bytes)?;
-            let body: String = tx.query_row(
-                "SELECT body FROM pages WHERE id = ?1",
+            let (title, body): (String, String) = tx.query_row(
+                "SELECT title, body FROM pages WHERE id = ?1",
                 params![page_id_bytes],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            crate::passage_index::replace_page_sections_and_passages(
+            crate::passage_index::replace_page_sections_and_passages_with_title(
                 &tx,
                 page_id,
                 *workspace_id,
                 *project_id,
+                &title,
                 &body,
             )?;
             count += 1;
@@ -376,6 +377,10 @@ pub(crate) fn upsert_page_in_tx(
             "UPDATE pages SET is_latest = 0, valid_to = ?2 WHERE id = ?1",
             params![&existing.id, now],
         )?;
+        tx.execute(
+            "DELETE FROM page_sections WHERE page_id = ?1",
+            params![&existing.id],
+        )?;
         // Close the superseded version's entity-link windows at the new
         // version's birth instant (docs/temporal.md).
         tx.execute(
@@ -413,11 +418,12 @@ pub(crate) fn upsert_page_in_tx(
         insert_evidence_in_tx(tx, &new_id, &page.evidence, now)?;
         // Rebuild the section/passage index for this page version in the same
         // transaction (AGENTS.md invariant #3: indexes commit with the data).
-        let passages = crate::passage_index::replace_page_sections_and_passages(
+        let passages = crate::passage_index::replace_page_sections_and_passages_with_title(
             tx,
             new_id,
             page.workspace_id,
             page.project_id,
+            &page.title,
             &page.body,
         )?;
         audit(
@@ -463,11 +469,12 @@ pub(crate) fn upsert_page_in_tx(
     insert_evidence_in_tx(tx, &new_id, &page.evidence, now)?;
     // Rebuild the section/passage index for this page version in the same
     // transaction (AGENTS.md invariant #3: indexes commit with the data).
-    let passages = crate::passage_index::replace_page_sections_and_passages(
+    let passages = crate::passage_index::replace_page_sections_and_passages_with_title(
         tx,
         new_id,
         page.workspace_id,
         page.project_id,
+        &page.title,
         &page.body,
     )?;
     audit(

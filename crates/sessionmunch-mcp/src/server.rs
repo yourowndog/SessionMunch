@@ -1216,26 +1216,15 @@ impl SessionMunchServer {
             global_hits: Vec::new(),
             global_scope_hits: Vec::new(),
             streams_active: explain.then(|| {
-                if global {
-                    // The global passage path consults the lexical stream and,
-                    // when an embedder produced a query vector, the dense
-                    // stream; entity/graph/abstract stay out of this path.
-                    let mut streams = vec!["fts"];
-                    if query_vec.is_some() {
-                        streams.push("vector");
-                    }
-                    streams
-                } else {
-                    let mut streams = vec!["fts", "entity"];
-                    if query_vec.is_some() {
-                        streams.push("vector");
-                        if self.reader.retrieval_tuning().abstract_vectors {
-                            streams.push("abstract");
-                        }
-                    }
-                    streams.push("graph");
-                    streams
+                // Both global and project-scoped passage search run only the
+                // lexical (FTS5) stream and, when an embedder produced a query
+                // vector, the dense passage vector stream.
+                let _ = global;
+                let mut streams = vec!["fts"];
+                if query_vec.is_some() {
+                    streams.push("vector");
                 }
+                streams
             }),
         };
         ok_json(&response)

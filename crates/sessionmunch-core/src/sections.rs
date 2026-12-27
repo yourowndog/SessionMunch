@@ -175,46 +175,83 @@ pub fn parse_sections(body: &str, page_id: PageId) -> Vec<Section> {
 /// Target passage size is 320 tokens with a hard maximum of 420 tokens.
 /// Consecutive passages overlap by ~48 tokens for context continuity.
 /// Always maintains the invariant: `&section.body[passage.start_byte..passage.end_byte] == passage.text`.
+fn is_top_level_content_block(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Paragraph
+            | Tag::List(_)
+            | Tag::CodeBlock(_)
+            | Tag::Table(_)
+            | Tag::BlockQuote(_)
+            | Tag::HtmlBlock
+    )
+}
+
+fn is_top_level_content_block_end(tag: &TagEnd) -> bool {
+    matches!(
+        tag,
+        TagEnd::Paragraph
+            | TagEnd::List(_)
+            | TagEnd::CodeBlock
+            | TagEnd::Table
+            | TagEnd::BlockQuote(_)
+            | TagEnd::HtmlBlock
+    )
+}
+
+/// Split a section into passages across all top-level Markdown blocks.
+/// Target passage size is 320 tokens with a hard maximum of 420 tokens.
+/// Consecutive passages overlap by ~48 tokens for context continuity.
+/// Always maintains the invariant: `&section.body[passage.start_byte..passage.end_byte] == passage.text`.
 pub fn split_passages(section: &Section) -> Vec<Passage> {
     let mut passages = Vec::new();
     let body = &section.body;
 
-    // Use offset iter on the section body to get real byte offsets for paragraphs
-    let opts = Options::empty();
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
     let mut paragraph_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut in_paragraph = false;
-    let mut para_start = 0;
+    let mut block_depth: usize = 0;
+    let mut block_start: usize = 0;
 
     for (event, range) in Parser::new_ext(body, opts).into_offset_iter() {
         match event {
-            Event::Start(Tag::Paragraph) => {
-                in_paragraph = true;
-                para_start = range.start;
+            Event::Start(ref tag) if is_top_level_content_block(tag) => {
+                if block_depth == 0 {
+                    block_start = range.start;
+                }
+                block_depth += 1;
             }
-            Event::End(TagEnd::Paragraph) if in_paragraph => {
-                paragraph_ranges.push((para_start, range.end));
-                in_paragraph = false;
+            Event::End(ref tag) if is_top_level_content_block_end(tag) && block_depth > 0 => {
+                block_depth -= 1;
+                if block_depth == 0 && range.end > block_start {
+                    paragraph_ranges.push((block_start, range.end));
+                }
             }
             _ => {}
         }
     }
 
-    // If no paragraphs found (e.g., just code blocks), treat whole body as one
     if paragraph_ranges.is_empty() {
         let text = body.trim();
-        if !text.is_empty() {
-            // Find the byte range of trimmed content
-            let leading_ws = body.len() - body.trim_start().len();
-            let trailing_ws = body.len() - body.trim_end().len();
-            let trimmed_end = body.len() - trailing_ws;
-            passages.push(Passage {
-                section_ordinal: section.ordinal,
-                ordinal: 0,
-                text: text.to_string(),
-                start_byte: leading_ws,
-                end_byte: trimmed_end,
-            });
+        if text.is_empty() {
+            return passages;
         }
+        if section.level > 0 && !text.contains('\n') && text.starts_with('#') {
+            return passages;
+        }
+        let leading_ws = body.len() - body.trim_start().len();
+        let trailing_ws = body.len() - body.trim_end().len();
+        let trimmed_end = body.len() - trailing_ws;
+        if count_tokens(text) > 420 {
+            return split_long_text(&body[leading_ws..trimmed_end], leading_ws, section.ordinal, 0);
+        }
+        passages.push(Passage {
+            section_ordinal: section.ordinal,
+            ordinal: 0,
+            text: text.to_string(),
+            start_byte: leading_ws,
+            end_byte: trimmed_end,
+        });
         return passages;
     }
 
@@ -805,4 +842,41 @@ mod tests {
             assert!(!p.text.is_empty());
         }
     }
+
+    #[test]
+    fn split_passages_preserves_trailing_list_after_intro_paragraph() {
+        let body = "## AI summary\n\n_Written by muse-glimmer._\n\n- **Outcome (done):** Fixed passage filter. (e42)\n- **Decisions:**\n  - Filter non-latest rows in SQL. (e40)\n- **Next step:** Ship patch. (e42)\n";
+        let page_id = PageId::new();
+        let sections = parse_sections(body, page_id);
+        assert_eq!(sections.len(), 1);
+        let passages = split_passages(&sections[0]);
+        assert!(!passages.is_empty());
+        let joined: String = passages.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("Fixed passage filter"), "tight list after intro paragraph was dropped: {joined}");
+        assert!(joined.contains("Filter non-latest rows in SQL"), "nested bullet was dropped: {joined}");
+        assert!(joined.contains("Ship patch"), "final bullet was dropped: {joined}");
+        for p in &passages {
+            assert_eq!(&sections[0].body[p.start_byte..p.end_byte], p.text);
+        }
+    }
+
+    #[test]
+    fn split_passages_preserves_code_blocks_and_tables() {
+        let body = "## Config\n\nIntro sentence.\n\n```rust\nlet x = 42;\n```\n\n| Key | Val |\n|---|---|\n| port | 49374 |\n";
+        let sections = parse_sections(body, PageId::new());
+        let passages = split_passages(&sections[0]);
+        let joined: String = passages.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("let x = 42;"), "code block dropped: {joined}");
+        assert!(joined.contains("49374"), "table dropped: {joined}");
+    }
+
+    #[test]
+    fn split_passages_skips_heading_only_stub() {
+        let body = "## Host Key Fingerprint Verification\n\n## Next Section\n\nReal body text.\n";
+        let sections = parse_sections(body, PageId::new());
+        assert_eq!(sections.len(), 2);
+        assert!(split_passages(&sections[0]).is_empty(), "heading-only stub should emit 0 passages");
+        assert_eq!(split_passages(&sections[1]).len(), 1);
+    }
+
 }

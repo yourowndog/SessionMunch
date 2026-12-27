@@ -348,13 +348,15 @@ impl ReaderPool {
         let model = model.to_string();
         self.with_conn(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT pp.id, pp.text FROM page_passages pp \
+                "SELECT pp.id, p.title, pp.heading_path, pp.text FROM page_passages pp \
+                 INNER JOIN pages p ON p.id = pp.page_id \
                  LEFT JOIN page_passage_embeddings ppe \
                    ON pp.id = ppe.passage_id \
                    AND ppe.provider = ?3 \
                    AND ppe.model = ?4 \
                    AND ppe.dim = ?5 \
                  WHERE pp.workspace_id = ?1 AND pp.project_id = ?2 \
+                   AND p.is_latest = 1 \
                    AND ppe.passage_id IS NULL",
             )?;
             let rows = stmt.query_map(
@@ -367,16 +369,25 @@ impl ReaderPool {
                 ],
                 |row| {
                     let id_bytes: Vec<u8> = row.get(0)?;
-                    let text: String = row.get(1)?;
-                    Ok((id_bytes, text))
+                    let title: String = row.get(1)?;
+                    let heading_path: String = row.get(2)?;
+                    let text: String = row.get(3)?;
+                    Ok((id_bytes, title, heading_path, text))
                 },
             )?;
             let mut out = Vec::new();
             for row in rows {
-                let (id_bytes, text) = row?;
+                let (id_bytes, title, heading_path, text) = row?;
                 let id =
                     uuid::Uuid::from_slice(&id_bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                out.push(PassageEmbedCandidate { id, text });
+                out.push(PassageEmbedCandidate {
+                    id,
+                    text: crate::passage_index::format_passage_embed_text(
+                        &title,
+                        &heading_path,
+                        &text,
+                    ),
+                });
             }
             Ok(out)
         })

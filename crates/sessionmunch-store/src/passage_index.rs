@@ -185,11 +185,50 @@ pub struct CreatedPassage {
 ///
 /// # Errors
 /// Returns [`StoreError::DatabaseError`] if any SQL operation fails.
+/// Prepend page title and heading breadcrumb for embedding quality while keeping
+/// `page_passages.text` verbatim for span offsets and FTS display.
+#[must_use]
+pub fn format_passage_embed_text(page_title: &str, heading_path_json: &str, text: &str) -> String {
+    let title = page_title.trim();
+    let heading_crumb = serde_json::from_str::<Vec<String>>(heading_path_json)
+        .ok()
+        .map(|parts| {
+            parts
+                .into_iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" > ")
+        })
+        .unwrap_or_default();
+    match (title.is_empty(), heading_crumb.is_empty()) {
+        (true, true) => text.to_string(),
+        (false, true) => format!("Title: {title}\n\n{text}"),
+        (true, false) => format!("Section: {heading_crumb}\n\n{text}"),
+        (false, false) => format!("Title: {title}\nSection: {heading_crumb}\n\n{text}"),
+    }
+}
+
 pub fn replace_page_sections_and_passages(
     tx: &rusqlite::Transaction<'_>,
     page_id: PageId,
     workspace_id: WorkspaceId,
     project_id: ProjectId,
+    body: &str,
+) -> StoreResult<Vec<CreatedPassage>> {
+    replace_page_sections_and_passages_with_title(tx, page_id, workspace_id, project_id, "", body)
+}
+
+/// Atomically replace sections/passages and prepend `page_title` + heading breadcrumb to `CreatedPassage::text`.
+///
+/// # Errors
+/// Returns [`StoreError::DatabaseError`] if any SQL operation fails.
+pub fn replace_page_sections_and_passages_with_title(
+    tx: &rusqlite::Transaction<'_>,
+    page_id: PageId,
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    page_title: &str,
     body: &str,
 ) -> StoreResult<Vec<CreatedPassage>> {
     // 1. Delete old sections — FK cascade from page_sections → page_passages
@@ -274,7 +313,7 @@ pub fn replace_page_sections_and_passages(
 
             created_passages.push(CreatedPassage {
                 id: passage_row.id,
-                text: passage_row.text.clone(),
+                text: format_passage_embed_text(page_title, &heading_path_str, &passage_row.text),
             });
         }
     }

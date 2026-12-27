@@ -156,10 +156,40 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
+const BOILERPLATE_TITLE_PREFIXES: &[&str] = &[
+    "## herdr-board system instructions",
+    "<recommended_plugins>",
+    "\"[system]",
+    "[system]",
+    "use the terminal tool to run pwd",
+    "<command-name>",
+    "<system_message>",
+];
+
+fn is_boilerplate_request(text: &str) -> bool {
+    let lower = text.trim_start().to_ascii_lowercase();
+    BOILERPLATE_TITLE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
 fn card_title(digest: &SessionDigest, session_id: SessionId) -> String {
-    first_text(digest, FactKind::Request, "text").map_or_else(
+    let requests: Vec<String> = digest
+        .of(FactKind::Request)
+        .filter_map(|f| f.payload["text"].as_str())
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|text| !text.is_empty())
+        .collect();
+
+    if let Some(clean) = requests.iter().find(|r| !is_boilerplate_request(r)) {
+        return clip(clean, TITLE_CHARS);
+    }
+    if let Some(reply) = first_text(digest, FactKind::FinalReply, "text") {
+        return clip(&reply, TITLE_CHARS);
+    }
+    requests.first().map_or_else(
         || format!("session {}", &session_id.to_string()[..8]),
-        |request| clip(&request, TITLE_CHARS),
+        |request| clip(request, TITLE_CHARS),
     )
 }
 
