@@ -45,13 +45,15 @@ SessionMunch captures work from your coding agents, stores durable project knowl
 curl -fsSL https://raw.githubusercontent.com/yourowndog/SessionMunch/main/install.sh | sh
 ```
 
-### Arch Linux (AUR)
+### Arch Linux
+
+Use the one-line installer above, or build a native Arch package directly from the included PKGBUILDs in [`packaging/aur/`](packaging/aur/):
 
 ```sh
-yay -S sessionmunch-bin    # prebuilt x86_64 / aarch64 binary
-# or
-yay -S sessionmunch        # build from source
+cd packaging/aur && makepkg -si -p PKGBUILD-bin
 ```
+
+*Note: Upstream AUR publishing (`sessionmunch-bin` / `sessionmunch`) is wired in CI and ready to go once AUR reopens new maintainer registrations.*
 
 ### Docker
 
