@@ -243,7 +243,12 @@ pub fn split_passages(section: &Section) -> Vec<Passage> {
         let trailing_ws = body.len() - body.trim_end().len();
         let trimmed_end = body.len() - trailing_ws;
         if count_tokens(text) > 420 {
-            return split_long_text(&body[leading_ws..trimmed_end], leading_ws, section.ordinal, 0);
+            return split_long_text(
+                &body[leading_ws..trimmed_end],
+                leading_ws,
+                section.ordinal,
+                0,
+            );
         }
         passages.push(Passage {
             section_ordinal: section.ordinal,
@@ -851,10 +856,23 @@ mod tests {
         assert_eq!(sections.len(), 1);
         let passages = split_passages(&sections[0]);
         assert!(!passages.is_empty());
-        let joined: String = passages.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(joined.contains("Fixed passage filter"), "tight list after intro paragraph was dropped: {joined}");
-        assert!(joined.contains("Filter non-latest rows in SQL"), "nested bullet was dropped: {joined}");
-        assert!(joined.contains("Ship patch"), "final bullet was dropped: {joined}");
+        let joined: String = passages
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("Fixed passage filter"),
+            "tight list after intro paragraph was dropped: {joined}"
+        );
+        assert!(
+            joined.contains("Filter non-latest rows in SQL"),
+            "nested bullet was dropped: {joined}"
+        );
+        assert!(
+            joined.contains("Ship patch"),
+            "final bullet was dropped: {joined}"
+        );
         for p in &passages {
             assert_eq!(&sections[0].body[p.start_byte..p.end_byte], p.text);
         }
@@ -865,8 +883,15 @@ mod tests {
         let body = "## Config\n\nIntro sentence.\n\n```rust\nlet x = 42;\n```\n\n| Key | Val |\n|---|---|\n| port | 49374 |\n";
         let sections = parse_sections(body, PageId::new());
         let passages = split_passages(&sections[0]);
-        let joined: String = passages.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(joined.contains("let x = 42;"), "code block dropped: {joined}");
+        let joined: String = passages
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("let x = 42;"),
+            "code block dropped: {joined}"
+        );
         assert!(joined.contains("49374"), "table dropped: {joined}");
     }
 
@@ -875,8 +900,10 @@ mod tests {
         let body = "## Host Key Fingerprint Verification\n\n## Next Section\n\nReal body text.\n";
         let sections = parse_sections(body, PageId::new());
         assert_eq!(sections.len(), 2);
-        assert!(split_passages(&sections[0]).is_empty(), "heading-only stub should emit 0 passages");
+        assert!(
+            split_passages(&sections[0]).is_empty(),
+            "heading-only stub should emit 0 passages"
+        );
         assert_eq!(split_passages(&sections[1]).len(), 1);
     }
-
 }
