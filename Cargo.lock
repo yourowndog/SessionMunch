@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -3429,7 +3429,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-consolidate"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3456,7 +3456,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jiff 0.2.24",
  "pulldown-cmark",
@@ -3473,7 +3473,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-eval"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3495,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-hooks"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3522,7 +3522,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-llm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3585,7 +3585,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3612,11 +3612,11 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-test-support"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "sessionmunch-web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "askama",
@@ -3638,7 +3638,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-wiki"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -3669,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "sessionmunch-workstream"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",

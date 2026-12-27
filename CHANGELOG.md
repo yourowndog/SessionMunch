@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+SessionMunch 0.2.1 is the first downloadable release in the 0.2 series.
+It includes the changes in [v0.2.0](https://github.com/yourowndog/SessionMunch/tree/v0.2.0)
+and the fixes below. Passage search now filters out older versions before
+ranking results. Indexing includes lists, code blocks and tables, and the
+Linux and macOS installer checks the archive checksum before installation.
+
 ### Fixed
 
 - Updated git2 to 0.22.0 and its vendored libgit2 dependency for RUSTSEC-2026-0706 (#48).
@@ -5936,8 +5944,9 @@ macOS and Windows in CI, but the items below are not yet proven in real use.
 - Consolidator used server startup default project instead of the
   session's actual project.
 
-[Unreleased]: https://github.com/yourowndog/SessionMunch/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/yourowndog/SessionMunch/releases/tag/v0.2.0
+[Unreleased]: https://github.com/yourowndog/SessionMunch/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/yourowndog/SessionMunch/releases/tag/v0.2.1
+[0.2.0]: https://github.com/yourowndog/SessionMunch/tree/v0.2.0
 [2.2.1]: https://github.com/akitaonrails/ai-memory/releases/tag/v2.2.1
 [2.2.0]: https://github.com/akitaonrails/ai-memory/releases/tag/v2.2.0
 [2.1.2]: https://github.com/akitaonrails/ai-memory/releases/tag/v2.1.2
