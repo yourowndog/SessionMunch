@@ -91,7 +91,7 @@ const ONE_SHOT_TOKENS: usize = 12_000;
 const SEGMENT_TOKENS: usize = 20_000;
 const RESULT_LINES: usize = 5;
 const LINE_CHARS: usize = 200;
-const MAX_DECISIONS: usize = 3;
+const MAX_DECISIONS: usize = 6;
 /// Output tokens one answer needs: four short cited fields.
 const ANSWER_TOKENS: u32 = 1_500;
 
@@ -99,7 +99,7 @@ const SYSTEM: &str = "You summarize one recorded AI-agent work session for a lat
 The input lists deterministic FACTS and compressed EVENTS, each tagged [eN].
 Return JSON only, matching the schema:
 - outcome: status done|partial|abandoned|unknown, one sentence, cites.
-- decisions: at most 3 choices that shape future work (approach chosen, root cause found, scope limited), each with cites.
+- decisions: at most 6 choices that shape future work (approach chosen, root cause found, scope limited), each with cites.
 - retractions: conclusions the agent or user later withdrew or corrected, each with cites; [] if none.
 - next_action: the concrete next step for whoever resumes, with cites; text \"none\" if the work is finished.
 Rules: every cite must be an eN id shown in the input that supports the claim.
@@ -293,6 +293,9 @@ pub struct SummaryReport {
     /// The reduce returned no next step and the latest open segment step
     /// was kept instead.
     pub next_action_from_segment: bool,
+    /// Per-segment summaries preserved for multi-segment sessions so fine-grained
+    /// phase findings survive the reduce pass.
+    pub segment_summaries: Vec<SummaryFields>,
 }
 
 // ------------------------------------------------------------- job inputs
@@ -963,6 +966,7 @@ async fn summarize_saving(
             rejections: Vec::new(),
             removed: Vec::new(),
             next_action_from_segment: false,
+            segment_summaries: Vec::new(),
         },
     };
     let jobs = build_jobs(digest, events, budgets);
@@ -977,6 +981,7 @@ async fn summarize_saving(
         run.report.fields = answers.pop().filter(|_| jobs.len() == 1);
         return Ok(Some(run.report));
     }
+    run.report.segment_summaries = answers.clone();
     let reduce = reduce_job(digest, &run.ctx, &answers, budgets);
     run.report.job_ids.push(reduce.key.id());
     let mut final_fields = cached(cache, &reduce.key, || run.job(&reduce), saver).await?;
@@ -1186,6 +1191,34 @@ pub fn render_ai_section(report: &SummaryReport) -> String {
             one_line(&fields.next_action.text, 300),
             cite_text(&fields.next_action.cites)
         );
+    }
+    if !report.segment_summaries.is_empty() {
+        let _ = writeln!(out, "\n### Segment breakdown\n");
+        for (idx, seg) in report.segment_summaries.iter().enumerate() {
+            let seg_num = idx + 1;
+            let seg_status = match seg.outcome.status {
+                OutcomeStatus::Done => "done",
+                OutcomeStatus::Partial => "partial",
+                OutcomeStatus::Abandoned => "abandoned",
+                OutcomeStatus::Unknown => "unknown",
+            };
+            if !seg.outcome.text.trim().is_empty() {
+                let _ = writeln!(
+                    out,
+                    "- **Segment {seg_num} ({seg_status}):** {} ({})",
+                    one_line(&seg.outcome.text, 300),
+                    cite_text(&seg.outcome.cites)
+                );
+            }
+            for claim in &seg.decisions {
+                let _ = writeln!(
+                    out,
+                    "  - {} ({})",
+                    one_line(&claim.text, 300),
+                    cite_text(&claim.cites)
+                );
+            }
+        }
     }
     if !report.removed.is_empty() {
         let _ = writeln!(out, "- **Not summarized (removed by the validator):**");

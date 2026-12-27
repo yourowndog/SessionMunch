@@ -557,7 +557,7 @@ fn schema_requires_the_four_fields_and_caps_decisions() {
         schema["required"],
         json!(["outcome", "decisions", "retractions", "next_action"])
     );
-    assert_eq!(schema["properties"]["decisions"]["maxItems"], 3);
+    assert_eq!(schema["properties"]["decisions"]["maxItems"], 6);
     assert_eq!(schema["additionalProperties"], false);
 }
 
