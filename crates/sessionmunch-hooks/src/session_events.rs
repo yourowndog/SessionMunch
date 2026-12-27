@@ -38,9 +38,10 @@ use serde::{Deserialize, Serialize};
 use sessionmunch_core::{ActorContext, OwnerFilter};
 use sessionmunch_core::{
     AgentKind, AuthLevel, Capability, NewSession, NewSessionEvent, Sanitizer, SessionId,
-    SessionProvenance,
+    SessionProvenance, SessionSource,
 };
 use sessionmunch_store::{ReaderPool, WriterHandle, create_explicit_scope};
+use sessionmunch_workstream::ArtifactStore;
 use tracing::debug;
 
 /// Hard cap on events in one batch, matching the managed-workstream finish.
@@ -67,6 +68,8 @@ pub struct SessionEventState {
     pub reader: ReaderPool,
     /// Privacy scrubber applied before any raw or indexed persistence.
     pub sanitizer: Sanitizer,
+    /// Artifact store used to verify imported artifact provenance links.
+    pub artifact_store: Option<std::sync::Arc<ArtifactStore>>,
 }
 
 /// Build the batch-ingest router. Mounted beside `/hook` and `/workstream/*`,
@@ -203,6 +206,13 @@ async fn ingest_batch(
     }
     if let Err(message) = sanitize_batch(&state.sanitizer, &mut request) {
         return error(StatusCode::BAD_REQUEST, message);
+    }
+    // Direct batch ingress is untrusted: an event may only keep claimed
+    // artifact provenance when the artifact registry links the exact
+    // session/event/digest. Otherwise the claim is stripped and the
+    // store's scoped lookup denies the artifact read (zero Hub fetch).
+    for event in request.events.iter_mut() {
+        strip_untrusted_artifact_provenance(&state, &session_id, event);
     }
 
     // Resolve (or create) the explicit scope on the authoring side.
@@ -354,6 +364,44 @@ async fn visible_turns(
     }
 }
 
+/// Keep an event's artifact provenance only when the artifact registry
+/// links the exact session/event/digest tuple.
+///
+/// Direct `POST /session-events` callers can forge `artifact_sha256`,
+/// `byte_len` and `artifact_import_v1` metadata; without a registry link the
+/// claim is stripped so the store's scoped provenance lookup denies the
+/// artifact read before any Hub fetch.
+fn strip_untrusted_artifact_provenance(
+    state: &SessionEventState,
+    session_id: &SessionId,
+    event: &mut NewSessionEvent,
+) {
+    let serde_json::Value::Object(map) = &mut event.metadata else {
+        return;
+    };
+    if !(map.contains_key("artifact_sha256")
+        || map.contains_key("byte_len")
+        || map.contains_key("artifact_import_v1"))
+    {
+        return;
+    }
+    let digest = map
+        .get("artifact_sha256")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let linked = event.source == SessionSource::Import
+        && digest.as_deref().is_some_and(|digest| {
+            state.artifact_store.as_ref().is_some_and(|store| {
+                store.artifact_link_matches(&session_id.to_string(), &event.event_id, digest)
+            })
+        });
+    if !linked {
+        map.remove("artifact_sha256");
+        map.remove("byte_len");
+        map.remove("artifact_import_v1");
+    }
+}
+
 /// Validate and scrub an untrusted remote batch before it reaches the store.
 ///
 /// This is the typed privacy boundary for session-event ingest: every
@@ -436,6 +484,7 @@ mod tests {
             writer: store.writer.clone(),
             reader: store.reader.clone(),
             sanitizer: Sanitizer::default(),
+            artifact_store: None,
         }
     }
 

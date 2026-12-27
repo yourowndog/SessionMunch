@@ -24,6 +24,28 @@ use crate::StoreResult;
 /// before durable persistence.
 const SESSION_EVENT_CONTENT_MAX_BYTES: usize = 16 * 1024;
 
+/// Navigation-only derived metadata; identity and content remain untouched.
+fn with_error_fingerprint(metadata: &serde_json::Value, content: &str) -> serde_json::Value {
+    if metadata.is_null() && !sessionmunch_core::error_fingerprint::is_error_like(content) {
+        return metadata.clone();
+    }
+    let mut metadata = if metadata.is_null() {
+        serde_json::json!({})
+    } else {
+        metadata.clone()
+    };
+    if let (Some(object), Some(fingerprint)) = (
+        metadata.as_object_mut(),
+        sessionmunch_core::error_fingerprint::error_fingerprint(content),
+    ) {
+        object.insert(
+            "error_fingerprint".into(),
+            serde_json::Value::String(fingerprint),
+        );
+    }
+    metadata
+}
+
 /// Begin a session row, writing harness (the `agent_kind` free-text column)
 /// and any optional provenance the caller can supply.
 ///
@@ -123,7 +145,7 @@ pub(crate) fn append_session_events(
                 event.role,
                 content,
                 event.occurred_at,
-                serde_json::to_string(&event.metadata)?,
+                serde_json::to_string(&with_error_fingerprint(&event.metadata, &content))?,
                 event.source.as_str(),
                 Timestamp::now().as_microsecond(),
             ],
@@ -183,6 +205,7 @@ pub(crate) fn mirror_observation(
         "extension": obs.extension,
         "source_event": obs.source_event,
     });
+    let metadata = with_error_fingerprint(&metadata, &content);
     conn.execute(
         "INSERT OR IGNORE INTO session_events( \
              session_id, sequence, event_id, kind, role, content, \
@@ -634,6 +657,7 @@ pub(crate) fn search_session_events(
     for row in rows {
         let raw = row?;
         hits.push(SessionEventHit {
+            handle: None,
             session_id: SessionId::from_slice(&raw.session_id)?,
             sequence: raw.sequence,
             event_id: raw.event_id,
@@ -748,4 +772,126 @@ pub(crate) fn summary_jobs(
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Bounded ascending ledger page after an exclusive sequence cursor.
+pub(crate) fn list_session_events_after(
+    conn: &Connection,
+    session_id: &SessionId,
+    after: Option<i64>,
+    limit: usize,
+) -> StoreResult<Vec<SessionEvent>> {
+    let mut statement = conn.prepare("SELECT sequence, event_id, kind, role, content, occurred_at FROM session_events WHERE session_id = ?1 AND sequence > ?2 ORDER BY sequence ASC LIMIT ?3")?;
+    let rows = statement.query_map(
+        params![
+            session_id.as_bytes(),
+            after.unwrap_or(-1),
+            limit.clamp(1, 200) as i64
+        ],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        },
+    )?;
+    let mut events = Vec::new();
+    for row in rows {
+        let (sequence, event_id, kind, role, content, occurred_at) = row?;
+        events.push(SessionEvent {
+            sequence,
+            event_id,
+            kind: WorkstreamEventKind::from_str(&kind)?,
+            role,
+            content,
+            occurred_at,
+            metadata: serde_json::Value::Null,
+        });
+    }
+    Ok(events)
+}
+
+/// Five events on either side of a sequence, with bounded SQL reads.
+pub(crate) fn list_session_event_neighbors(
+    conn: &Connection,
+    session_id: &SessionId,
+    center: i64,
+) -> StoreResult<Vec<SessionEvent>> {
+    let before: Option<i64> = conn.query_row(
+        "SELECT MIN(sequence) FROM (SELECT sequence FROM session_events WHERE session_id = ?1 AND sequence < ?2 ORDER BY sequence DESC LIMIT 5)",
+        params![session_id.as_bytes(), center],
+        |row| row.get(0),
+    )?;
+    let start = before.unwrap_or(1).saturating_sub(1);
+    let mut events = list_session_events_after(conn, session_id, Some(start), 11)?;
+    let mut following = 0;
+    events.retain(|event| {
+        if event.sequence <= center {
+            true
+        } else {
+            following += 1;
+            following <= 5
+        }
+    });
+    Ok(events)
+}
+
+/// Resolve imported artifact provenance only for the exact event, home and strict owner.
+pub(crate) fn scoped_artifact_digest(
+    conn: &Connection,
+    session_id: &SessionId,
+    sequence: i64,
+    ws: &WorkspaceId,
+    proj: &ProjectId,
+    owner: &OwnerFilter,
+) -> StoreResult<Option<(String, String)>> {
+    let row: Option<(Option<String>, String, String, String, String)> = conn.query_row(
+        "SELECT s.actor_user, e.source, e.metadata_json, e.content, e.event_id FROM sessions s JOIN session_events e ON e.session_id = s.id WHERE s.id = ?1 AND s.workspace_id = ?2 AND s.project_id = ?3 AND e.sequence = ?4",
+        params![session_id.as_bytes(), ws.as_bytes(), proj.as_bytes(), sequence],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    ).optional()?;
+    let Some((actor, source, metadata, content, event_id)) = row else {
+        return Ok(None);
+    };
+    let admitted = match owner {
+        OwnerFilter::Any => true,
+        OwnerFilter::Unattributed => actor.is_none(),
+        OwnerFilter::User(user) => actor.as_deref() == Some(user.as_str()),
+    };
+    if !admitted || source != "import" {
+        return Ok(None);
+    }
+    let Ok(metadata) = serde_json::from_str::<serde_json::Value>(&metadata) else {
+        return Ok(None);
+    };
+    let Some(digest) = metadata
+        .get("artifact_sha256")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(None);
+    };
+    if metadata.get("artifact_import_v1") != Some(&serde_json::Value::Bool(true))
+        || !content.contains("bytes omitted; full payload in artifact]")
+        || metadata
+            .get("byte_len")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            <= SESSION_EVENT_CONTENT_MAX_BYTES as u64
+        || digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || metadata
+            .get("byte_len")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            == 0
+    {
+        return Ok(None);
+    }
+    Ok(Some((digest.to_owned(), event_id)))
 }

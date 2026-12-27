@@ -74,8 +74,10 @@ pub(crate) fn bounded_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(120))
+        // Never follow redirects with an authenticated artifact bearer.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .expect("bounded HTTP client TLS and redirect policy must initialize")
 }
 
 #[cfg(test)]

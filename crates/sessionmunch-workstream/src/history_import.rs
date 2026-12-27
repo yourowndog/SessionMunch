@@ -299,12 +299,18 @@ pub fn to_session_events(
                 map
             }
         };
+        // Adapter metadata is untrusted. Only this converter may link an
+        // oversized payload to an artifact; legacy unmarked rows fail closed.
+        metadata.remove("artifact_sha256");
+        metadata.remove("byte_len");
+        metadata.remove("artifact_import_v1");
         if let Some(record) = &event.source_record_id {
             metadata.insert("source_record_id".into(), record.clone().into());
         }
         let inline = if content.len() > INLINE_EVENT_BYTES {
             let sha256 = hex_sha256(content.as_bytes());
             metadata.insert("artifact_sha256".into(), sha256.clone().into());
+            metadata.insert("artifact_import_v1".into(), true.into());
             metadata.insert("byte_len".into(), content.len().into());
             let excerpt = head_tail_excerpt(&content, EXCERPT_HEAD_BYTES, EXCERPT_TAIL_BYTES);
             oversized.push(OversizedPayload {
@@ -652,5 +658,31 @@ mod tests {
 
         let agy = discover_harness_history(ManagedHarness::Antigravity, home.path(), UNIX_EPOCH);
         assert!(matches!(agy.status, StoreStatus::Unsupported(_)));
+    }
+}
+
+#[cfg(test)]
+mod artifact_provenance_regression {
+    use super::*;
+    use sessionmunch_core::AgentKind;
+
+    #[test]
+    fn untrusted_adapter_artifact_metadata_cannot_survive_short_import() {
+        let event = NewWorkstreamEvent {
+            event_id: "forged".into(),
+            agent: AgentKind::ClaudeCode,
+            native_session_id: "native-1".into(),
+            kind: sessionmunch_core::WorkstreamEventKind::Message,
+            role: Some("user".into()),
+            content: "short inline text".into(),
+            occurred_at: None,
+            source_record_id: None,
+            metadata: serde_json::json!({"artifact_sha256":"foreign-digest","byte_len":32768,"artifact_import_v1":true}),
+        };
+        let (ledger, payloads) = to_session_events(&[event], &Sanitizer::default());
+        assert!(payloads.is_empty());
+        assert!(ledger[0].metadata.get("artifact_sha256").is_none());
+        assert!(ledger[0].metadata.get("byte_len").is_none());
+        assert!(ledger[0].metadata.get("artifact_import_v1").is_none());
     }
 }

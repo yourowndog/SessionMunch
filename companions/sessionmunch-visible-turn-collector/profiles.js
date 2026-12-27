@@ -50,4 +50,27 @@ globalThis.__sessionmunchProfiles = {
     defaultFinality: { user: "final", assistant: "unknown" },
     authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)
   },
+  // UNVERIFIED: Gemini selectors not yet verified against live DOM; provisional-only.
+  gemini: {
+    conversationIdPattern: "^/(?:u/\\d+/)?app/([A-Za-z0-9_-]+)/?$",
+    pathOnly: true,
+    roleSelectors: {
+      user: "user-query .query-text",
+      assistant: "model-response .markdown.markdown-main-panel",
+    },
+    // Provisional-only: never derive canonical identity for Gemini.
+    messageIdResolver() { return null; },
+    occurredAtResolver(element) {
+      const row = element.closest && element.closest("[data-message-id]");
+      const t = row && row.querySelector && row.querySelector("time[datetime]");
+      const val = t && t.getAttribute ? t.getAttribute("datetime") : null;
+      return val && !Number.isNaN(Date.parse(val)) ? val : null;
+    },
+    textExcludeSelectors: ["model-thoughts", "button"],
+    globalStreamingSelector: 'button[aria-label*="Stop" i]',
+    streamingSelectors: { assistant: '[data-is-streaming="true"]' },
+    finalSelectors: { assistant: '[data-is-streaming="false"]' },
+    defaultFinality: { user: "final", assistant: "unknown" },
+    authWallSelector: 'a[href*="accounts.google.com/ServiceLogin"], [data-test-id="sign-in-button"]',
+  },
 };

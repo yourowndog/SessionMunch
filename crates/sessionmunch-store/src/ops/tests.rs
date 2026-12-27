@@ -6429,3 +6429,104 @@ pub(crate) fn seed_legacy_project(
     )?;
     Ok(ProjectId::from_slice(&bytes)?)
 }
+
+#[test]
+fn ledger_error_fingerprint_is_derived_metadata_not_event_identity() {
+    use sessionmunch_core::{NewSessionEvent, SessionSource, WorkstreamEventKind};
+    let (_tmp, mut conn, ws, project) = fresh_db();
+    let sid = SessionId::new();
+    begin_session(&mut conn, &hook_session(sid, ws, project, None)).unwrap();
+    let raw = [
+        "Error: cannot read /home/a/file at 2026-12-17T10:52:33Z",
+        "Error: cannot read /tmp/b/file at 2026-12-18T10:52:33Z",
+        "Error: cannot write /tmp/b/file at 2026-12-18T10:52:33Z",
+        "all good",
+    ];
+    let events: Vec<_> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, content)| NewSessionEvent {
+            event_id: format!("sha256:exact-{i}"),
+            kind: WorkstreamEventKind::ToolResult,
+            role: None,
+            content: (*content).into(),
+            occurred_at: None,
+            source: SessionSource::Import,
+            metadata: serde_json::json!({"source_marker": i}),
+        })
+        .collect();
+    assert_eq!(
+        crate::session_events::append_session_events(&mut conn, &sid, &events).unwrap(),
+        4
+    );
+    let rows: Vec<(String, String, String)> = conn.prepare(
+        "SELECT event_id, content, metadata_json FROM session_events WHERE session_id = ? ORDER BY sequence"
+    ).unwrap().query_map(params![sid.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+      .unwrap().map(Result::unwrap).collect();
+    let metadata: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| serde_json::from_str(&r.2).unwrap())
+        .collect();
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.0, events[i].event_id);
+        assert_eq!(row.1, raw[i]);
+        assert_eq!(metadata[i]["source_marker"], i);
+    }
+    assert_eq!(
+        metadata[0]["error_fingerprint"],
+        metadata[1]["error_fingerprint"]
+    );
+    assert_ne!(
+        metadata[0]["error_fingerprint"],
+        metadata[2]["error_fingerprint"]
+    );
+    assert!(metadata[3].get("error_fingerprint").is_none());
+    assert_eq!(
+        crate::session_events::append_session_events(&mut conn, &sid, &events).unwrap(),
+        0
+    );
+    let default_metadata = NewSessionEvent {
+        event_id: "sha256:exact-default".into(),
+        metadata: serde_json::Value::Null,
+        ..events[0].clone()
+    };
+    assert_eq!(
+        crate::session_events::append_session_events(&mut conn, &sid, &[default_metadata]).unwrap(),
+        1
+    );
+    let derived: String = conn
+        .query_row(
+            "SELECT metadata_json FROM session_events WHERE session_id = ? AND event_id = ?",
+            params![sid.as_bytes(), "sha256:exact-default"],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&derived).unwrap()["error_fingerprint"],
+        metadata[0]["error_fingerprint"]
+    );
+}
+
+#[test]
+fn mirrored_hook_error_receives_derived_fingerprint_without_changing_id() {
+    let (_tmp, mut conn, ws, project) = fresh_db();
+    let sid = SessionId::new();
+    let session = hook_session(sid, ws, project, None);
+    begin_session(&mut conn, &session).unwrap();
+    let mut obs = hook_observation(&session);
+    obs.title = "Error: read failed".into();
+    obs.body = "Error: read failed at /tmp/first".into();
+    let id = ObservationId::new();
+    crate::session_events::mirror_observation(&conn, &id, &obs, 0, 0).unwrap();
+    let (event_id, metadata): (String, String) = conn
+        .query_row(
+            "SELECT event_id, metadata_json FROM session_events WHERE session_id = ?",
+            params![sid.as_bytes()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(event_id, format!("obs:{id}"));
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    assert!(metadata["error_fingerprint"].as_str().is_some());
+    assert_eq!(metadata["observation_kind"], obs.kind.as_str());
+}

@@ -266,6 +266,8 @@ pub struct SessionMunchServer {
     /// default, and every deployment that never sets the flag — means a nested
     /// slot path is an ordinary shared page, so both stay exactly as they were.
     per_user_slots: bool,
+    /// Explicit authenticated Hub; None disables artifact reads.
+    artifact_client: Option<Arc<sessionmunch_workstream::ArtifactClient>>,
     // Read by the `#[tool_handler]` macro expansion; rustc's dead-code
     // analysis can't see that, so the lint must be allowed explicitly.
     #[allow(dead_code)]
@@ -485,8 +487,34 @@ impl SessionMunchServer {
             access_bump_seen: Arc::new(Mutex::new(HashMap::new())),
             trusted_proxy_identity: false,
             per_user_slots: false,
+            artifact_client: None,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Enable artifact reads with an explicitly configured Hub credential.
+    #[must_use]
+    pub fn with_artifact_hub(mut self, url: &str, token: &str) -> Self {
+        // Check the parsed destination, never a spoofable URL prefix.
+        let secure = reqwest::Url::parse(url).is_ok_and(|parsed| {
+            parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+                && parsed.path() == "/"
+                && match parsed.scheme() {
+                    "https" => parsed.host().is_some(),
+                    "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "::1" | "localhost")),
+                    _ => false,
+                }
+        });
+        if secure && !token.trim().is_empty() {
+            self.artifact_client = Some(Arc::new(sessionmunch_workstream::ArtifactClient::new(
+                url,
+                Some(token.to_owned()),
+            )));
+        }
+        self
     }
 
     /// Declare that a trusted proxy may assert end-user identities — mirror of
@@ -1574,8 +1602,9 @@ impl SessionMunchServer {
             }
             obs.sort_by(|a, b| {
                 a.rank
-                    .partial_cmp(&b.rank)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .total_cmp(&b.rank)
+                    .then_with(|| a.session_id.as_bytes().cmp(b.session_id.as_bytes()))
+                    .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
             });
             obs.truncate(limit);
             obs
@@ -2737,7 +2766,8 @@ impl SessionMunchServer {
         `limit`/`offset` (default 50, max 200) and returns `total`, so loop on \
         `offset` to read more. `order` is `asc` (capture order) or `desc`; \
         `kinds` and `query` narrow the rows; `body_max_chars` (default 4000) \
-        caps each body with a visible truncation marker. Only rows that landed \
+        caps each body with a visible truncation marker. A `handle` \n        (`session:<uuid>`) from query/search can select `view=digest` \n        (deterministic bounded evidence) or `view=timeline` (ascending \n        ledger events, 20 rows and 2000 chars each), paged by \n        `after_sequence`, or `view=neighbors` with `center_sequence` from the hit (five events on either side). `view=artifact` reads a verified imported event by `artifact_sequence` or returned `artifact:<session>:<sequence>:<sha256>` handle; returns bounded base64 and truncation metadata. These views require home scope and owner. \
+        Only rows that landed \
         in the resolved project are returned; `elided_other_scope` counts rows \
         the same session left in another project. Follow the client-aware \
         project-scope instructions: static clients pass `workspace` + `project` \
@@ -2760,6 +2790,78 @@ impl SessionMunchServer {
             &crate::actor::actor_from_parts(&parts),
         );
 
+        let mut args = args;
+        if let Some(raw) = args
+            .handle
+            .as_deref()
+            .and_then(|h| h.strip_prefix("artifact:"))
+        {
+            let fields: Vec<_> = raw.split(':').collect();
+            if args.view.as_deref() != Some("artifact")
+                || fields.len() != 3
+                || args.artifact_sequence.is_some()
+                || args.artifact_sha256.is_some()
+            {
+                return Err(McpError::invalid_params("invalid artifact handle", None));
+            }
+            let sequence = fields[1]
+                .parse::<i64>()
+                .map_err(|_| McpError::invalid_params("invalid artifact handle", None))?;
+            args.artifact_sequence = Some(sequence);
+            args.artifact_sha256 = Some(fields[2].to_owned());
+            args.handle = Some(format!("session:{}", fields[0]));
+        }
+        let view = args.view.as_deref().unwrap_or("observations");
+        if !matches!(
+            view,
+            "observations" | "digest" | "timeline" | "neighbors" | "artifact"
+        ) {
+            return Err(McpError::invalid_params(
+                "view must be observations, digest, timeline, neighbors, or artifact",
+                None,
+            ));
+        }
+        if args.after_sequence.is_some() && view != "timeline" {
+            return Err(McpError::invalid_params(
+                "after_sequence requires view=timeline",
+                None,
+            ));
+        }
+        if (view == "neighbors") != args.center_sequence.is_some()
+            || args.center_sequence.is_some_and(|sequence| sequence < 1)
+        {
+            return Err(McpError::invalid_params(
+                "center_sequence must be positive and requires view=neighbors",
+                None,
+            ));
+        }
+        if (view == "artifact") != args.artifact_sequence.is_some()
+            || args.artifact_sequence.is_some_and(|sequence| sequence < 1)
+            || (view != "artifact"
+                && (args.artifact_sha256.is_some() || args.artifact_max_bytes.is_some()))
+        {
+            return Err(McpError::invalid_params(
+                "artifact_sequence must be positive and requires view=artifact",
+                None,
+            ));
+        }
+        let handle_session = args
+            .handle
+            .as_deref()
+            .map(|raw| {
+                let id = raw
+                    .strip_prefix("session:")
+                    .ok_or_else(|| McpError::invalid_params("invalid session handle", None))?;
+                SessionId::from_str(id)
+                    .map_err(|_| McpError::invalid_params("invalid session handle", None))
+            })
+            .transpose()?;
+        if handle_session.is_some() && args.session_id.is_some() {
+            return Err(McpError::invalid_params(
+                "pass handle or session_id, not both",
+                None,
+            ));
+        }
         // Validate the cheap arguments before touching the store so a bad
         // call fails the same way whether or not the session exists.
         let limit = args
@@ -2816,7 +2918,12 @@ impl SessionMunchServer {
         // observation in the resolved scope, and pass the owner filter. An
         // id from another scope or operator reads as not found, so a known
         // uuid cannot probe across projects.
-        let session = match args.session_id.as_deref().map(str::trim) {
+        let handle_text = handle_session.map(|id| id.to_string());
+        let session = match handle_text
+            .as_deref()
+            .or(args.session_id.as_deref())
+            .map(str::trim)
+        {
             Some(raw) if !raw.is_empty() => {
                 let session_id = SessionId::from_str(raw).map_err(|_| {
                     McpError::invalid_params(format!("invalid session id: {raw}"), None)
@@ -2857,6 +2964,127 @@ impl SessionMunchServer {
                 }
             }
         };
+
+        if view != "observations"
+            && !self
+                .reader
+                .session_home_visible(
+                    session.session_id,
+                    ws,
+                    proj,
+                    sessionmunch_core::OwnerFilter::for_actor_context(
+                        &crate::actor::actor_from_parts(&parts),
+                    ),
+                )
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        {
+            return Err(McpError::invalid_params(
+                "session not found in resolved home scope",
+                None,
+            ));
+        }
+        if view == "artifact" {
+            let sequence = args.artifact_sequence.expect("validated above");
+            let (digest, _event_id) = self
+                .reader
+                .scoped_artifact_digest(
+                    session.session_id,
+                    sequence,
+                    ws,
+                    proj,
+                    sessionmunch_core::OwnerFilter::for_actor_context(
+                        &crate::actor::actor_from_parts(&parts),
+                    ),
+                )
+                .await
+                .map_err(|_| McpError::internal_error("artifact unavailable", None))?
+                .ok_or_else(|| McpError::invalid_params("artifact unavailable", None))?;
+            if args
+                .artifact_sha256
+                .as_deref()
+                .is_some_and(|expected| expected != digest)
+            {
+                return Err(McpError::invalid_params("artifact unavailable", None));
+            }
+            let client = self
+                .artifact_client
+                .as_ref()
+                .ok_or_else(|| McpError::invalid_params("artifact hub not configured", None))?;
+            // Hub verifies the full SHA-256; never expose upstream error bodies or URLs.
+            let bytes = client
+                .download(&digest)
+                .await
+                .map_err(|_| McpError::internal_error("artifact unavailable", None))?
+                .ok_or_else(|| McpError::invalid_params("artifact unavailable", None))?;
+            let cap = args.artifact_max_bytes.unwrap_or(4096).clamp(1, 16_384);
+            use base64::Engine as _;
+            return ok_json(&serde_json::json!({
+                "handle": format!("artifact:{}:{sequence}:{digest}", session.session_id),
+                "sha256": digest, "sequence": sequence,
+                "encoding": "base64", "content_base64": base64::engine::general_purpose::STANDARD.encode(&bytes[..bytes.len().min(cap)]),
+                "total_bytes": bytes.len(), "returned_bytes": bytes.len().min(cap),
+                "truncated": bytes.len() > cap, "max_bytes": cap,
+            }));
+        }
+        if view == "digest" {
+            let digest = self
+                .reader
+                .session_digest(session.session_id)
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            return ok_json(&serde_json::json!({
+                "handle": format!("session:{}", session.session_id),
+                "session": session, "digest": digest,
+            }));
+        }
+        if view == "neighbors" {
+            let center = args.center_sequence.expect("validated above");
+            let events = self
+                .reader
+                .session_event_neighbors(session.session_id, center)
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            if !events.iter().any(|event| event.sequence == center) {
+                return Err(McpError::invalid_params("event not found in session", None));
+            }
+            let events: Vec<_> = events
+                .into_iter()
+                .map(|mut event| {
+                    event.content =
+                        cap_text_with_marker(&event.content, body_max_chars.min(2_000), "content");
+                    event.metadata = serde_json::Value::Null;
+                    event
+                })
+                .collect();
+            return ok_json(&serde_json::json!({
+                "handle": format!("session:{}", session.session_id),
+                "center_sequence": center, "events": events,
+                "body_max_chars": body_max_chars.min(2_000),
+            }));
+        }
+        if view == "timeline" {
+            let events = self
+                .reader
+                .session_events_after(session.session_id, args.after_sequence, limit.min(20))
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let next_sequence = events.last().map(|event| event.sequence);
+            let events: Vec<_> = events
+                .into_iter()
+                .map(|mut event| {
+                    event.content =
+                        cap_text_with_marker(&event.content, body_max_chars.min(2_000), "content");
+                    event.metadata = serde_json::Value::Null;
+                    event
+                })
+                .collect();
+            return ok_json(&serde_json::json!({
+                "handle": format!("session:{}", session.session_id),
+                "session": session, "events": events,
+                "next_sequence": next_sequence, "limit": limit.min(20), "body_max_chars": body_max_chars.min(2_000),
+            }));
+        }
 
         let page = self
             .reader
@@ -2963,6 +3191,7 @@ impl SessionMunchServer {
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         for hit in &mut hits {
+            hit.handle = Some(format!("session:{}", hit.session_id));
             hit.content =
                 cap_text_with_marker(&hit.content, SEARCH_EVENTS_CONTENT_CHARS, "content");
         }
@@ -3013,8 +3242,11 @@ impl SessionMunchServer {
             .and_then(|filter| filter.harness.clone())
             .map(|values| values.into_iter().map(Some).collect())
             .unwrap_or_else(|| vec![None]);
-        let rounds =
-            scope_rounds.len() * project_rounds.len() * machine_rounds.len() * harness_rounds.len();
+        let rounds = scope_rounds
+            .len()
+            .saturating_mul(project_rounds.len())
+            .saturating_mul(machine_rounds.len())
+            .saturating_mul(harness_rounds.len());
         if rounds > 256 {
             return Err(McpError::invalid_params(
                 "global filter combination expands to more than 256 session-evidence searches",
@@ -3047,7 +3279,11 @@ impl SessionMunchServer {
                         for hit in hits {
                             match best_by_session.entry(hit.session_id) {
                                 std::collections::hash_map::Entry::Occupied(mut slot) => {
-                                    if hit.rank < slot.get().rank {
+                                    if hit.rank.total_cmp(&slot.get().rank).is_lt()
+                                        || (hit.rank.total_cmp(&slot.get().rank).is_eq()
+                                            && (hit.sequence, &hit.event_id)
+                                                < (slot.get().sequence, &slot.get().event_id))
+                                    {
                                         slot.insert(hit);
                                     }
                                 }
@@ -3063,11 +3299,14 @@ impl SessionMunchServer {
         let mut evidence: Vec<_> = best_by_session.into_values().collect();
         evidence.sort_by(|a, b| {
             a.rank
-                .partial_cmp(&b.rank)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&b.rank)
+                .then_with(|| a.session_id.as_bytes().cmp(b.session_id.as_bytes()))
+                .then_with(|| a.sequence.cmp(&b.sequence))
+                .then_with(|| a.event_id.cmp(&b.event_id))
         });
         evidence.truncate(SESSION_EVIDENCE_MAX_HITS);
         for hit in &mut evidence {
+            hit.handle = Some(format!("session:{}", hit.session_id));
             hit.content =
                 cap_text_with_marker(&hit.content, SESSION_EVIDENCE_CONTENT_CHARS, "content");
         }
@@ -3989,10 +4228,10 @@ fn named_scope_args_present(workspace: Option<&str>, project: Option<&str>) -> b
 fn passage_filter_args_present(args: &QueryArgs) -> bool {
     args.since.as_deref().is_some_and(|s| !s.trim().is_empty())
         || args.until.as_deref().is_some_and(|s| !s.trim().is_empty())
-        || args.machine.as_ref().is_some_and(|v| !v.is_empty())
-        || args.harness.as_ref().is_some_and(|v| !v.is_empty())
-        || args.kinds.as_ref().is_some_and(|v| !v.is_empty())
-        || args.source_projects.as_ref().is_some_and(|v| !v.is_empty())
+        || args.machine.is_some()
+        || args.harness.is_some()
+        || args.kinds.is_some()
+        || args.source_projects.is_some()
 }
 
 fn ok_json<T: Serialize>(value: &T) -> Result<CallToolResult, McpError> {

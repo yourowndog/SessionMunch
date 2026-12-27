@@ -1,5 +1,6 @@
 //! `sessionmunch serve` — MCP server with optional filesystem watcher.
 
+use crate::config::RerankerChoice;
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -991,6 +992,17 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
         .with_per_user_slots(config.slots.per_user)
         .with_strip_root_combinators(config.strip_root_combinators)
         .with_gemini_safe_schemas(config.gemini_safe_schemas);
+    // Never use an anonymous/default endpoint to serve artifact bytes.
+    if let Some(url) = config.cluster.central_url() {
+        if let Some(token) = config.cluster.auth_token.as_ref() {
+            use secrecy::ExposeSecret as _;
+            server = server.with_artifact_hub(url, token.expose_secret());
+        }
+    } else {
+        if let Some(token) = config.auth.bearer_token.as_deref() {
+            server = server.with_artifact_hub(&config.server_url, token);
+        }
+    }
     if let Some(e) = embedder.clone() {
         server = server.with_embedder(e);
     }
@@ -1203,18 +1215,22 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
                 sanitizer: sanitizer.clone(),
                 data_dir: config.data_dir.clone(),
             });
-            let session_events = session_events_router(sessionmunch_hooks::SessionEventState {
-                writer: store.writer.clone(),
-                reader: store.reader.clone(),
-                sanitizer: sanitizer.clone(),
-            });
             // The server owns the content-addressed artifact store under its
             // data dir and exposes it beside `/session-events`, so importers
             // on other machines can ship large sanitized payloads. The root is
             // derived from the data dir, never from a caller-supplied path.
+            // The same store verifies imported artifact provenance links for
+            // direct session-event ingress.
             let artifact_root = config.data_dir.join("artifacts");
+            let artifact_store = std::sync::Arc::new(ArtifactStore::open(&artifact_root)?);
+            let session_events = session_events_router(sessionmunch_hooks::SessionEventState {
+                writer: store.writer.clone(),
+                reader: store.reader.clone(),
+                sanitizer: sanitizer.clone(),
+                artifact_store: Some(artifact_store.clone()),
+            });
             let artifacts = artifacts_router(sessionmunch_hooks::ArtifactState {
-                store: std::sync::Arc::new(ArtifactStore::open(&artifact_root)?),
+                store: artifact_store,
             });
             let admin = admin_router_with_sweep_tuning(
                 AdminState {
@@ -2349,12 +2365,19 @@ fn configure_consolidator(
             "SESSIONMUNCH_LLM_PROVIDER unset; memory_consolidate disabled, PreCompact \
              falls back to rule-based checkpoint, lint runs rule-based only"
         );
-        if want_reranker {
-            anyhow::bail!(
-                "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
-                 judges candidates with the configured LLM provider. Set a provider or \
-                 unset SESSIONMUNCH_RERANKER."
-            );
+        match want_reranker {
+            RerankerChoice::None => {}
+            RerankerChoice::Llm => {
+                anyhow::bail!(
+                    "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
+                     judges candidates with the configured LLM provider. Set a provider or \
+                     unset SESSIONMUNCH_RERANKER."
+                );
+            }
+            RerankerChoice::Jev => {
+                info!("provider-free Jev memory_query reranking enabled");
+                server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
+            }
         }
         return Ok(ConsolidatorSetup {
             server,
@@ -2397,11 +2420,12 @@ fn configure_consolidator(
         ),
     );
     server = server.with_consolidator_arc(wiki.clone(), llm.clone(), consolidator.clone());
-    // Optional post-RRF reranking rides on the same provider, so it is
-    // only reachable once an LLM is configured at all. Off unless the
-    // operator asked for it: it puts an LLM call on the memory_query
-    // hot path.
-    if want_reranker {
+    // Jev runs without provider calls; Llm judges via the configured provider.
+    if want_reranker == RerankerChoice::Jev {
+        info!("provider-free Jev memory_query reranking enabled");
+        server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
+    }
+    if want_reranker == RerankerChoice::Llm {
         info!(
             provider = llm.name(),
             model = llm.model(),

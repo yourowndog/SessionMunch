@@ -74,6 +74,12 @@ Search the knowledge base using hybrid Reciprocal Rank Fusion across FTS5, entit
   - `unit` (string, optional, default: `page`): `page` or `passage`. Passage mode returns matching spans instead of whole pages and falls back to FTS5-only when no embedder is configured.
   - `parent_expansion` (string, optional, default: `none`): `none`, `section`, or `document`. Parent context attached to passage hits. Ignored in page mode.
   - `content_budget` (integer, optional, default: 8192): Approximate character cap per hit. `0` means no cap.
+  - `since` / `until` (ISO-8601 strings, optional): Hard lower/upper bounds on wiki page `updated_at` and session evidence ledger `created_at` (not original occurrence time); `since` may not exceed `until`.
+  - `machine` (array of non-empty strings, optional): Hard allowlist on wiki `$.machine` and session machine; excluded sources never rank.
+  - `harness` (array of non-empty strings, optional): Hard allowlist on wiki `$.agent` and session harness.
+  - `kinds` (array of strings, optional): Hard allowlist of page kinds `rule`, `slot`, `session`, `decision`, `gotcha`, `concept`, `procedure`, `note`, `fact`; rejected when session evidence is present because session event kinds have no equivalent mapping.
+  - `source_projects` (array of project-id UUID strings, optional): Hard allowlist of source project ids for both passages and sessions; incompatible with `workspace`, `project`, or `scopes`.
+  - All six filters require `global=true` and `unit="passage"`; omission or `null` means unconstrained, **empty arrays are rejected**, not treated as unconstrained. Filtered-out sources cannot appear in `hits` or `session_evidence`. `global=true` in page mode remains the legacy FTS-only path and rejects these filters.
 
 ```json
 {"name": "memory_query", "arguments": {"query": "auth token rotation", "workspace": "acme", "project": "api", "limit": 5}}
@@ -371,3 +377,7 @@ Return the canonical routing install payload: the marker-delimited block for `CL
 Different frontier models enforce strict restrictions on MCP tool parameter schemas:
 - **Google Vertex / Gemini CLI:** Disallows nested `anyOf` / nullable unions. Enable `gemini_safe_schemas = true` in config or append `?flavor=gemini` to the MCP URL.
 - **Bedrock / Moonshot:** Reject root schema combinators. Enable `strip_root_combinators = true` or append `?flavor=bedrock`.
+
+#### Global retrieval comparison fixture
+
+Run `cargo test -p sessionmunch-store benchmark_old_fts_vs_global_passages -- --ignored --nocapture` for a same-corpus comparison of legacy global **page** FTS (`search_pages`) and global **passage** retrieval without an embedder. The deterministic fixture has a page with twenty matching sections and a second independent answer; 31 warmed iterations report median lookup latency. On the sleeper test host (2026-12-17), old FTS returned 2 pages across 2 parents at median 5603 µs; passage retrieval returned 4 passages across the same 2 parents, with at most 3 from one page, at median 1240 µs. Both found both relevant parent pages (2/2 recall); passage mode additionally cites bounded sections. These different result granularities and host-specific timings are not a general speed claim; dense embedding and event-evidence lookup are excluded from the microbenchmark. `unit="passage"` is explicit to preserve page-mode clients; legacy global page mode remains FTS-only.

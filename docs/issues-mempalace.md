@@ -249,8 +249,10 @@ distributing malware** under the project name. Their mitigation was a loud
 Lesson for sessionmunch: when/if it gains traction, expect typosquatting of the
 name, the install one-liner (`curl … | sh`), and the Docker image. Cheap
 pre-emptive moves: claim the obvious domains, document the *only* official
-install sources (GitHub repo, the `akitaonrails/ai-memory` Docker Hub image,
-the raw wrapper URL on `main`), and pin/sign releases so users can verify. This
+install sources (the [`yourowndog/SessionMunch` repository](https://github.com/yourowndog/SessionMunch)
+and its checksum-verified [release assets](https://github.com/yourowndog/SessionMunch/releases)),
+and pin/sign releases so users can verify. Build container images from that
+repository until SessionMunch publishes them; do not install wrappers from mutable `main`. This
 is a "popular-project" problem we don't have yet - but it's free to pre-empt.
 
 ## Bottom line

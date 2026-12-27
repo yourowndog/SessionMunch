@@ -127,12 +127,23 @@ pub async fn run(config: &Config, host: &HostEnv, args: ImportSessionsArgs) -> R
             // One staging home per run, so concurrent imports (or a dry run
             // beside a real one) never read or delete each other's files.
             // Dropping the guard removes it, on error paths too.
-            std::fs::create_dir_all(&import_dir)
-                .with_context(|| format!("creating {}", import_dir.display()))?;
-            let staging = tempfile::Builder::new()
-                .prefix("snapshot-home-")
-                .tempdir_in(&import_dir)
-                .with_context(|| format!("creating a staging home in {}", import_dir.display()))?;
+            // A dry run stages outside the configured data directory; real imports
+            // retain their existing persistent import-directory layout.
+            let staging = if args.dry_run {
+                tempfile::Builder::new()
+                    .prefix("snapshot-home-")
+                    .tempdir()
+                    .context("creating a temporary snapshot staging home")?
+            } else {
+                std::fs::create_dir_all(&import_dir)
+                    .with_context(|| format!("creating {}", import_dir.display()))?;
+                tempfile::Builder::new()
+                    .prefix("snapshot-home-")
+                    .tempdir_in(&import_dir)
+                    .with_context(|| {
+                        format!("creating a staging home in {}", import_dir.display())
+                    })?
+            };
             let staged = stage_snapshot_home(&snapshots, staging.path())
                 .with_context(|| format!("staging snapshots from {}", snapshots.display()))?;
             staging_losses = staged.losses;

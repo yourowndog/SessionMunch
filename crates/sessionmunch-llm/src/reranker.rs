@@ -427,3 +427,184 @@ mod tests {
         assert!(input["candidates"][0]["text"].as_str().unwrap().len() <= SNIPPET_BUDGET_BYTES);
     }
 }
+
+/// Maximum provider-free shortlist. Oversized requests fail closed so the
+/// caller preserves the pre-rerank order rather than silently dropping hits.
+const JEV_SHORTLIST_CAP: usize = 40;
+
+/// Deterministic, provider-free semantic-only lexical relevance estimator.
+/// Only query/title/snippet are visible: no personalization or provenance.
+#[derive(Debug, Default)]
+pub struct JevReranker;
+
+impl JevReranker {
+    /// Construct a provider-free reranker.
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+fn jev_terms(value: &str) -> Vec<String> {
+    let mut terms: Vec<String> = value
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    terms.sort_unstable();
+    terms.dedup();
+    terms
+}
+
+#[async_trait]
+impl Reranker for JevReranker {
+    fn name(&self) -> &'static str {
+        "jev"
+    }
+
+    fn model(&self) -> &str {
+        "jev-v1"
+    }
+
+    async fn rerank(
+        &self,
+        query: &str,
+        candidates: &[RerankCandidate],
+    ) -> LlmResult<Vec<RerankScore>> {
+        if candidates.len() > JEV_SHORTLIST_CAP {
+            return Err(crate::error::LlmError::UnexpectedShape(format!(
+                "jev shortlist exceeds {JEV_SHORTLIST_CAP} candidates"
+            )));
+        }
+        let terms = jev_terms(query);
+        Ok(candidates
+            .iter()
+            .map(|candidate| {
+                let title = jev_terms(&candidate.title);
+                let snippet = jev_terms(&candidate.snippet);
+                // Query-term coverage with a title bonus. De-duplicating terms
+                // prevents repetitive or long snippets from inflating scores.
+                let relevance = if terms.is_empty() {
+                    0.0
+                } else {
+                    terms
+                        .iter()
+                        .map(|term| {
+                            if title.binary_search(term).is_ok() {
+                                1.0
+                            } else if snippet.binary_search(term).is_ok() {
+                                0.7
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum::<f32>()
+                        / terms.len() as f32
+                };
+                RerankScore {
+                    id: candidate.id.clone(),
+                    relevance,
+                }
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod jev_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn jev_reranker_scores_semantics_and_enforces_cap() {
+        let reranker = JevReranker::new();
+        assert_eq!(reranker.name(), "jev");
+        assert_eq!(reranker.model(), "jev-v1");
+        let candidates = vec![
+            RerankCandidate {
+                id: "title".into(),
+                title: "Rust async timeout".into(),
+                snippet: String::new(),
+            },
+            RerankCandidate {
+                id: "body".into(),
+                title: "Unrelated".into(),
+                snippet: "rust async timeout timeout".into(),
+            },
+            RerankCandidate {
+                id: "none".into(),
+                title: "Elsewhere".into(),
+                snippet: String::new(),
+            },
+        ];
+        let scores = reranker
+            .rerank("RUST async timeout", &candidates)
+            .await
+            .unwrap();
+        assert_eq!(
+            scores.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec!["title", "body", "none"]
+        );
+        assert_eq!(scores[0].relevance, 1.0);
+        assert!((scores[1].relevance - 0.7).abs() < 1e-6);
+        assert_eq!(scores[2].relevance, 0.0);
+        assert_eq!(
+            scores.iter().map(|s| s.relevance).collect::<Vec<_>>(),
+            reranker
+                .rerank("RUST async timeout", &candidates)
+                .await
+                .unwrap()
+                .iter()
+                .map(|s| s.relevance)
+                .collect::<Vec<_>>()
+        );
+        let shortlist = vec![candidates[0].clone(); JEV_SHORTLIST_CAP];
+        assert_eq!(
+            reranker.rerank("rust", &shortlist).await.unwrap().len(),
+            JEV_SHORTLIST_CAP
+        );
+        assert!(
+            reranker
+                .rerank("rust", &[shortlist.as_slice(), &candidates].concat())
+                .await
+                .is_err()
+        );
+        assert!(
+            reranker
+                .rerank(" ", &candidates)
+                .await
+                .unwrap()
+                .iter()
+                .all(|s| s.relevance == 0.0)
+        );
+    }
+}
+
+#[cfg(test)]
+mod jev_boundary_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn jev_shortlist_exactly_40_is_complete_and_41_fails_closed() {
+        let reranker = JevReranker::new();
+        let candidates: Vec<RerankCandidate> = (0..41)
+            .map(|idx| RerankCandidate {
+                id: format!("candidate-{idx}"),
+                title: if idx == 39 { "target" } else { "other" }.into(),
+                snippet: String::new(),
+            })
+            .collect();
+        let scores = reranker.rerank("target", &candidates[..40]).await.unwrap();
+        assert_eq!(scores.len(), 40);
+        assert!(
+            scores
+                .iter()
+                .zip(&candidates[..40])
+                .all(|(score, candidate)| score.id == candidate.id
+                    && score.relevance.is_finite()
+                    && (0.0..=1.0).contains(&score.relevance))
+        );
+        assert_eq!(scores[39].relevance, 1.0);
+        let error = reranker.rerank("target", &candidates).await.unwrap_err();
+        assert!(error.to_string().contains("40 candidates"), "{error}");
+    }
+}

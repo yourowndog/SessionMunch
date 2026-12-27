@@ -10,6 +10,7 @@ pub mod actor;
 pub mod cluster;
 pub use cluster::NodeId;
 pub mod error;
+pub mod error_fingerprint;
 pub mod handoff;
 pub mod ingest_metrics;
 pub use ingest_metrics::{IngestMetrics, IngestMetricsSnapshot};

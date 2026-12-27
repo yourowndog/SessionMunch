@@ -1219,10 +1219,14 @@ pub struct DerivedIndexStatus {
     pub pages_rows: u64,
     /// Rows currently present in the page FTS5 index.
     pub pages_fts_rows: u64,
+    /// Symmetric row-ID difference between source pages and indexed documents.
+    pub pages_fts_mismatched_rows: u64,
     /// All observation rows. `observations_fts_rows` should match this.
     pub observations_rows: u64,
     /// Rows currently present in the observation FTS5 index.
     pub observations_fts_rows: u64,
+    /// Symmetric row-ID difference between source observations and indexed documents.
+    pub observations_fts_mismatched_rows: u64,
     /// Latest pages without any embedding row whose body is non-empty —
     /// i.e. the pages a backfill can actually act on.
     pub latest_pages_missing_embeddings: u64,

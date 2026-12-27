@@ -1307,3 +1307,35 @@ fn capture_host_canonical_converges_with_export_and_provisional_stays_quarantine
     );
     drop(hub);
 }
+
+/// A snapshot dry run must not leave import staging in the data directory.
+#[test]
+fn snapshot_dry_run_does_not_create_import_staging_in_data_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let snapshots = tmp.path().join("snapshots");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&snapshots).unwrap();
+    for since in ["all", "2d"] {
+        let data = tmp.path().join(format!("data-{since}"));
+        assert!(!data.exists(), "data directory starts absent");
+        let report = run_json(child(&data, &home, "http://127.0.0.1:1").args([
+            "import",
+            "sessions",
+            "--from-snapshots",
+            snapshots.to_str().unwrap(),
+            "--since",
+            since,
+            "--harness",
+            "claude",
+            "--dry-run",
+            "--json",
+        ]));
+        assert_eq!(report["dry_run"], true, "{report}");
+        assert!(
+            !data.join("history-import").exists(),
+            "snapshot dry run --since {since} created import staging in {}: {report}",
+            data.display()
+        );
+    }
+}
