@@ -15,14 +15,14 @@ The goal is pleasantly boring: **stop pasting handoff prompts and let the next a
 ## 1. Prerequisites
 
 - **OS:** Linux, macOS, or Windows (WSL2 recommended).
-- **Runtime:** Rust toolchain for the current source-build release candidate. Native archives and containers arrive with the first tagged release.
+- **Runtime:** Install Rust if building from source.
 - **Hardware:** Works locally with zero API keys using FTS5/entity/graph retrieval; Nomic Embed Text v1.5 can add local semantic search in-process.
 
 ---
 
 ## 2. Installation & Server Start
 
-SessionMunch is currently a **v0.1.0 release candidate**. Until the first public tag is cut, install from source rather than pretending an AUR package, Docker image, or prebuilt archive has already materialized from the future.
+[v0.1.0](https://github.com/yourowndog/SessionMunch/releases/tag/v0.1.0) is an experimental public release. Download a native archive and verify its checksum, or build from source. The following commands build main on Linux.
 
 ```bash
 git clone https://github.com/yourowndog/SessionMunch.git
@@ -34,7 +34,7 @@ sessionmunch init
 sessionmunch serve --transport http --bind 127.0.0.1:49374
 ```
 
-The repository already contains release machinery for native archives, Docker, systemd, and AUR packaging. Those become the easier install paths once `v0.1.0` is actually published.
+GitHub releases provide native archives. Docker Hub and AUR packages are not published.
 
 By default, SessionMunch binds strictly to `127.0.0.1:49374`, keeping the normal single-user setup on loopback.
 

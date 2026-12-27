@@ -4,11 +4,12 @@
 
 <p align="center">
   <strong>Your model is allowed to forget. Your project isn't.</strong><br>
-  Local-first evidence and project memory for AI-assisted software development.
+  Search past coding sessions across agents and machines.
 </p>
 
 <p align="center">
   <a href="#what-is-sessionmunch">What it is</a> •
+  <a href="#retrieval-measurements">Measurements</a> •
   <a href="#quick-start">Quick start</a> •
   <a href="#bring-your-existing-history">History import</a> •
   <a href="#managed-workstreams">Workstreams</a> •
@@ -23,35 +24,27 @@
 
 ## What is SessionMunch?
 
-Coding agents are excellent at working memory and strangely committed to waking up with amnesia.
+A coding agent can read the diff. The diff rarely explains which fixes failed, which command proved the change worked, or why you ruled out the obvious solution.
 
-A session produces more than code: decisions, dead ends, successful fixes, architectural conventions, tests, and the reason somebody added that extremely suspicious line at 2:13 AM. Switching models or closing a terminal should not erase all of that.
+SessionMunch gives coding agents a shared, searchable record of that work. Connect a supported agent or import its history. The next agent can look up a project decision, follow it back to the original session, and check the evidence before trying the same fix again.
 
-**SessionMunch is a local-first evidence and memory runtime that makes the history of AI-assisted work available across supported sessions, agents and machines.** It preserves the events supplied by supported capture and import paths, turns them into inspectable project knowledge, and exposes bounded retrieval over MCP and HTTP.
+- **Find the decision.** Search project notes with `memory_query`.
+- **Check the evidence.** Use `memory_search_events` to find a recorded command, error, or test result.
+- **Continue elsewhere.** Connect another client over MCP or HTTP. Optional workstreams group related sessions while keeping their original identities.
 
-> **Stop pasting handoff prompts.** Chat history is evidence. Durable project knowledge is the product.
+You control the Markdown files, SQLite database, and stored artifacts. Basic search and deterministic session cards work without a model provider. Coverage depends on what you capture or import.
 
-### What you can actually do with it
+## Retrieval measurements
 
-- **Investigate the past.** Find a command, failed attempt, test result or decision in the event ledger, with source and session provenance.
-- **Recover existing work.** Import supported native agent histories, including archived Codex journals, rather than starting your memory from the day you installed it.
-- **Resume across harnesses.** Use a shared project memory, or opt into managed workstreams that maintain a logical line of work while preserving distinct native sessions.
-- **Run your own memory service.** Keep human-readable Markdown, structured SQLite history and large evidence artifacts on infrastructure you control. One service can receive authorized inputs from multiple machines.
-- **Choose how much AI you want.** Deterministic session cards and lexical retrieval work without a generative LLM. Embeddings, summarization and reranking are optional layers, not an entrance fee.
+| Question | Result | Scope |
+| --- | --- | --- |
+| Can I find a specific page? | 15/20 first, 19/20 in the top five | Two title terms per target, one live project |
+| How long does a search take? | 29.84 ms median, 51.62 ms p95 | 60 warm CLI searches including client startup and network time |
+| Can JEV reorder a shortlist? | 10/10 expected items first | Fixed candidates in a regression test on main |
 
-### The problem in miniature
+The live searches used full-text matching. The JEV test starts with the answer already in the shortlist. These measurements address different questions and cannot establish a production improvement from reranking.
 
-Imagine Claude Code investigated a recurring failure, Codex ran the migration, and an OpenCode session found the actual fix. Tomorrow Hermes asks what happened.
-
-Instead of handing it a transcript and hoping for the best, a connected agent can retrieve a project note, search the underlying events, and inspect which session actually recorded the command or outcome. Coverage depends on what was captured or imported. Missing evidence is not magically reconstructed.
-
----
-
-### Dogfooded, not just demonstrated
-
-In a maintainer-operated six-machine deployment, the v0.1.0 rollout preserved the existing ledger. A live status check on December 17, 2026 reported **12,527 sessions and 14,288 current knowledge pages**. A separately configured Hermes installation retrieved real results through scoped, read-only MCP access.
-
-These are maintainer-observed operational counts, not a performance benchmark, a claim of complete capture, or an indication that the private deployment is bundled with the public release.
+[Method, misses and reproduction steps](docs/benchmarks/retrieval-2026-12-27.md) · [Why the right row count can hide missing results](docs/search-integrity.md)
 
 ---
 
@@ -142,13 +135,13 @@ Hook-only sessions use a rule-based summary path instead. A card cannot establis
 
 An optional AI summary may extract decisions, outcomes, retractions and next steps, with citations to the input events. The validator checks citations and contradictions against the available facts; that is not a guarantee that every generated statement is correct. The evidence and deterministic card remain available beneath it.
 
-**The receipts stay put even if you change the model.**
+Changing the summarizer leaves the original evidence available.
 
 ---
 
 ## Managed workstreams
 
-A shared memory service is one thing. Returning to a line of work in the correct native session is another.
+A workstream lets you return to an ongoing task in its original session.
 
 The opt-in `sessionmunch run` launcher maintains a logical *workstream* across supported harnesses. Direct agent launches retain their ordinary behavior.
 
@@ -206,14 +199,14 @@ Reindexing derived knowledge indexes is not disaster recovery. Rebuilding search
 
 ### Model Guide
 
-**No generative LLM required. Really.**
+**Basic retrieval works without a generative model.**
 
 - Full-text search (FTS5) retrieves exact commands, paths, symbols and error strings.
 - Passage, entity and graph signals help find relevant knowledge; optional embeddings add semantic retrieval. Built-in local embeddings use Nomic Embed Text v1.5 where configured and available.
 - Reciprocal Rank Fusion combines applicable ranking signals. Optional scoped LLM reranking works on a bounded candidate set and falls back to normal ranking when unavailable.
 - Optional summarizers can distill the evidence into knowledge. Disable embeddings as well as generative inference if you want no model inference at all.
 
-JEV is planned, not an enabled v0.1.0 reranker. [Model and hardware guide](docs/models.md) · [Configuration](docs/configuration.md)
+On main, the optional JEV reranker scores query words in titles and snippets locally. The v0.1.0 binaries predate this feature. [Model and hardware guide](docs/models.md) · [Configuration](docs/configuration.md)
 
 ---
 
@@ -251,8 +244,6 @@ jCodeMunch and jDocMunch inspired the name and retrieval philosophy. They are no
 SessionMunch directly descends from **[akitaonrails/ai-memory](https://github.com/akitaonrails/ai-memory)** by **Fabio Akita (AkitaOnRails)**. This downstream project builds on the `ai-memory` v2.2.1 lineage, preserving its MIT license, copyright attribution and substantial architectural and implementation foundation.
 
 The work here extends that foundation toward broader agent integration, distributed evidence ingestion, historical recovery, cited deterministic session cards, managed workstreams and a standalone multi-harness service.
-
-A downstream evolution, not a new sticker on somebody else's work.
 
 **Thank you to Fabio Akita and the upstream contributors.** See [acknowledgements and prior art](docs/acknowledgements.md).
 
@@ -299,7 +290,7 @@ sessionmunch restore --from ~/sessionmunch-backup.tar.gz
 | Managed workstreams | Implemented, opt-in, harness-specific |
 | Hosted account export import | Fixture-tested; real-export compatibility still needs broader acceptance |
 | Continuous hosted browser capture | Prototype; no accepted real-account capture in release |
-| JEV reranker | Planned |
+| JEV reranker | Available in source after v0.1.0 |
 | Docker Hub / AUR distribution | Not published |
 | Shared Munch bundle | Separately piloted; consolidated bundle not shipped |
 

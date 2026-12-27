@@ -22,7 +22,9 @@ SessionMunch captures what your agents learn, turns it into durable searchable k
 **Primary CTA:** View / install from GitHub
 **Secondary CTA:** See how it works
 
-Small release note: **v0.1.0 is currently a release candidate.** Source installation works today; packaged release channels arrive with the first public tag.
+[v0.1.0](https://github.com/yourowndog/SessionMunch/releases/tag/v0.1.0) is an experimental public release. Download a native archive and verify its checksum, or build from source.
+
+[Retrieval measurements](benchmarks/retrieval-2026-12-27.md)
 
 ---
 
@@ -131,14 +133,9 @@ SessionMunch first retrieves broadly using its normal hybrid search. Optional re
 ### v0.1
 Optional LLM reranking is supported for project/scoped searches and is fail-open. Timeouts, malformed results, provider failures, or saturation preserve the normal fused order.
 
-### Next: JEV
-The generic reranker boundary and JEV-oriented benchmark scaffolding already exist, but **JEV is not a user-facing v0.1 switch**.
+### Local reranking on main
 
-The intended integration is simple:
-
-**SessionMunch recalls → JEV judges the shortlist → SessionMunch keeps working if JEV is unavailable.**
-
-Storage and baseline recall never depend on the optional judge.
+Source builds after v0.1.0 support `reranker = "jev"`. JEV scores distinct query terms in candidate titles and snippets, giving more weight to title matches. It runs locally on an existing shortlist without a model call. The v0.1.0 binaries support optional LLM reranking and predate JEV. See the [evaluation and limits](benchmarks/retrieval-2026-12-27.md).
 
 ---
 

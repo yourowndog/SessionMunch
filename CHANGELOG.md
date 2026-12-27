@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Documented the December retrieval measurements, search integrity checks, and differences between the v0.1.0 binaries and main.
+
 ### Added
 
 - Added derived normalized error fingerprints: error-like session events
