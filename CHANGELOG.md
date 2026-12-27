@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Updated git2 to 0.22.0 and its vendored libgit2 dependency for RUSTSEC-2026-0706 (#48).
+- Corrected passage evaluation to score expected page ranks and include missed queries (#48).
+
+### Changed
+
+- Restored SessionMunch branding, documented retrieval measurements and clarified installation options (#48).
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

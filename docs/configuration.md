@@ -155,15 +155,15 @@ Reranking happens **after** SessionMunch has already retrieved and fused a bound
 ### v0.1: optional LLM reranking
 
 ```toml
-# Off by default. Current supported value: "llm".
+# Off by default. Supported in the v0.1.0 release: "llm".
 # reranker = "llm"
 ```
 
 With `reranker = "llm"`, SessionMunch sends the bounded query plus candidate titles/snippets to the configured LLM provider for one final relevance pass. Any provider error, timeout, malformed response, or concurrency saturation preserves the normal pre-rerank order.
 
-### Planned: JEV reranking
+### Local reranking on main
 
-The codebase already contains the generic reranker boundary and JEV-oriented fail-open benchmark scaffolding, but **`reranker = "jev"` is not a valid v0.1 configuration option**. JEV is planned as an optional post-retrieval reranker in a subsequent release. The intended contract is the same: SessionMunch performs storage and recall; JEV judges a small shortlist; failure leaves baseline ranking untouched.
+The v0.2.0 source supports `reranker = "jev"`. JEV scores distinct query terms in candidate titles and snippets, giving more weight to title matches. It runs locally on an existing shortlist without a model call. The v0.1.0 binaries support optional LLM reranking and predate JEV. See the [evaluation and limits](benchmarks/retrieval-2026-12-27.md).
 
 ---
 

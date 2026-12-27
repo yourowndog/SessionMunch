@@ -40,11 +40,9 @@ The normal retrieval pipeline already combines several signals. Optional reranki
 
 In **v0.1**, the live optional reranker is an LLM relevance pass configured with `SESSIONMUNCH_RERANKER=llm`. It is fail-open: if the provider fails, times out, returns malformed scores, or is saturated, SessionMunch keeps the normal fused order.
 
-### JEV is planned next
+### Local reranking on main
 
-The codebase already has a generic reranker interface and JEV-oriented fail-open benchmark scaffolding. A user-facing `jev` reranker is **not enabled in v0.1**.
-
-The planned design is intentionally boring in the good way: SessionMunch does storage and broad recall; JEV receives a small shortlist and helps reorder it; if JEV is absent or unhappy, memory retrieval keeps working.
+The v0.2.0 source supports `reranker = "jev"`. JEV scores distinct query terms in candidate titles and snippets, giving more weight to title matches. It runs locally on an existing shortlist without a model call. The v0.1.0 binaries support optional LLM reranking and predate JEV. See the [evaluation and limits](benchmarks/retrieval-2026-12-27.md).
 
 ---
 
