@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed passage retrieval (`unit="passage"`, scoped and global) returning
+  text from superseded, retired, and expired page versions. Those versions
+  keep their passage rows, and the passage queries lacked the
+  latest-and-unexpired predicate that page mode applies, so stale text could
+  outrank or displace the current page. Read-path only; no migration or
+  reindex.
 - Fixed global hybrid retrieval hard filters: empty filter lists
   (`machine`, `harness`, `kinds`, `source_projects`) were rejected instead
   of treated as no filter, session evidence respected hard source/time

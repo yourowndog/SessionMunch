@@ -755,8 +755,11 @@ fn in_list<T>(expr: &str, values: &[T], to_param: impl Fn(&T) -> Value) -> (Stri
 /// single place that maps each hard filter to its real schema column, so the
 /// lexical, dense and hybrid global queries all exclude identically.
 fn global_passage_filter_fragments(filter: &GlobalPassageFilter) -> (String, Vec<Value>) {
-    let mut sql = Vec::new();
-    let mut params = Vec::new();
+    // Always serve what page mode serves: latest, unexpired versions.
+    // Superseded and retired versions keep their passage rows.
+    let mut sql =
+        vec!["pages.is_latest = 1 AND (pages.expires_at IS NULL OR pages.expires_at > ?)".into()];
+    let mut params = vec![Value::Integer(now_us())];
 
     if let Some(since) = filter.since_us {
         sql.push("pages.updated_at >= ?".to_string());
@@ -798,11 +801,7 @@ fn global_passage_filter_fragments(filter: &GlobalPassageFilter) -> (String, Vec
         params.append(&mut p);
     }
 
-    if sql.is_empty() {
-        ("1 = 1".to_string(), params)
-    } else {
-        (sql.join(" AND "), params)
-    }
+    (sql.join(" AND "), params)
 }
 
 /// Cap the RRF-fused global passage results to at most

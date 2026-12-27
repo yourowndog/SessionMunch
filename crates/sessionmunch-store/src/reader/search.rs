@@ -220,6 +220,10 @@ impl ReaderPool {
     /// When `query_vector` is `None`, only the lexical stream runs
     /// and every hit carries `lexical_rank` set and `dense_rank = None`.
     ///
+    /// Both streams see only latest, unexpired page versions, as page mode
+    /// does. Superseded and retired versions keep their passage rows, so they
+    /// are excluded in SQL before `limit` applies.
+    ///
     /// The two rank lists are fused with RRF (k=60) and ties broken
     /// deterministically by passage id so re-running the same query
     /// never reorders ties.
@@ -276,7 +280,8 @@ impl ReaderPool {
         limit: usize,
     ) -> StoreResult<Vec<PassageHit>> {
         self.with_conn(move |conn| {
-            let sql = "SELECT page_passages.id, page_passages.section_id, \
+            let sql = format!(
+                "SELECT page_passages.id, page_passages.section_id, \
                         page_passages.page_id, page_passages.workspace_id, \
                         page_passages.project_id, pages.path, pages.title, \
                         page_passages.heading_path, page_passages.text, \
@@ -288,16 +293,19 @@ impl ReaderPool {
                  WHERE page_passages_fts MATCH ?1 \
                    AND page_passages.workspace_id = ?2 \
                    AND page_passages.project_id = ?3 \
+                   AND pages.is_latest = 1{not_expired} \
                  ORDER BY page_passages_fts.rank, page_passages.id \
-                 LIMIT ?4"
-                .to_string();
+                 LIMIT ?4",
+                not_expired = not_expired("pages", "?5"),
+            );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(
                 params![
                     fts_query,
                     workspace_id.as_bytes(),
                     project_id.as_bytes(),
-                    limit as i64
+                    limit as i64,
+                    now_us()
                 ],
                 |row| {
                     let passage_id_bytes: Vec<u8> = row.get(0)?;
@@ -386,7 +394,8 @@ impl ReaderPool {
             ));
         }
         self.with_conn(move |conn| {
-            let sql = "SELECT page_passages.id, page_passages.section_id, \
+            let sql = format!(
+                "SELECT page_passages.id, page_passages.section_id, \
                         page_passages.page_id, page_passages.workspace_id, \
                         page_passages.project_id, pages.path, pages.title, \
                         page_passages.heading_path, page_passages.text, \
@@ -399,8 +408,10 @@ impl ReaderPool {
                    AND page_passages.project_id = ?2 \
                    AND page_passage_embeddings.provider = ?3 \
                    AND page_passage_embeddings.model = ?4 \
-                   AND page_passage_embeddings.dim = ?5"
-                .to_string();
+                   AND page_passage_embeddings.dim = ?5 \
+                   AND pages.is_latest = 1{not_expired}",
+                not_expired = not_expired("pages", "?6"),
+            );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(
                 params![
@@ -409,6 +420,7 @@ impl ReaderPool {
                     provider,
                     model,
                     dim,
+                    now_us(),
                 ],
                 |row| {
                     let passage_id_bytes: Vec<u8> = row.get(0)?;

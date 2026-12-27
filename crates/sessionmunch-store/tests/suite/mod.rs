@@ -13,6 +13,7 @@ mod handoff_ownership;
 mod hybrid_search;
 mod most_recently_active_scope;
 mod multi_session;
+mod passage_currency;
 mod passage_index;
 mod passage_index_eval;
 mod retrieval_tuning_streams;
