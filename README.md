@@ -18,7 +18,7 @@
   <a href="#project-lineage">Credits</a>
 </p>
 
-> **v0.1.0 — experimental public release.** Released December 12, 2026. Core storage, hooks, MCP, native history import and backup/restore run in CI on Linux, macOS and Windows. [Download v0.1.0](https://github.com/yourowndog/SessionMunch/releases/tag/v0.1.0) or build from source. Browser capture is a prototype; Docker Hub and AUR packages are not published. See the [known limitations](CHANGELOG.md).
+> **v0.1.0 — experimental public release.** Released December 12, 2026. See the [platform matrix](docs/support-matrix.md) for coverage and limitations. [Download v0.1.0](https://github.com/yourowndog/SessionMunch/releases/tag/v0.1.0) or build from source. Browser capture is a prototype; Docker Hub and AUR packages are not published. See the [known limitations](CHANGELOG.md).
 
 ---
 
@@ -283,7 +283,7 @@ sessionmunch restore --from ~/sessionmunch-backup.tar.gz
 
 ## Status and roadmap
 
-| Area | v0.1.0 status |
+| Area | Availability |
 | :--- | :--- |
 | Local service, MCP, hooks and native history | Released, experimental; CI coverage, adapter-specific limits |
 | Evidence ledger and deterministic cards | Implemented for supported ingestion paths |

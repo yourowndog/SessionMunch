@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Documentation
-
-- Documented the December retrieval measurements, search integrity checks, and differences between the v0.1.0 binaries and main.
-
 ### Added
 
 - Added derived normalized error fingerprints: error-like session events
@@ -21,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Correct passage evaluation to score the expected page at its actual rank, count misses as zero and compare fused results with lexical passages.
-- Update git2 to 0.22.0 and its vendored libgit2 dependency for RUSTSEC-2026-0706.
+- Corrected passage evaluation to score actual ranks, count misses as zero and compare fused results with lexical passages (#48).
+- Updated git2 to 0.22.0 and its vendored libgit2 dependency for RUSTSEC-2026-0706 (#48).
 - Fixed global hybrid retrieval hard filters: empty filter lists
   (`machine`, `harness`, `kinds`, `source_projects`) were rejected instead
   of treated as no filter, session evidence respected hard source/time
@@ -32,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session evidence required `unit="passage"` (#49).
 
 ### Changed
+
+- Updated the retrieval benchmarks and clarified the differences between v0.1.0 and main in the setup and model guides (#48).
 
 - Correct macOS service commands to use the shipped `com.sessionmunch.server`
   label. Point installation-source guidance at SessionMunch and verified
