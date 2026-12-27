@@ -291,6 +291,42 @@ fn make_probes() -> Vec<(&'static str, &'static str, &'static str, &'static str)
     ]
 }
 
+// Each query has one expected page. A miss contributes zero to every metric.
+fn rank_metrics(ranks: impl Iterator<Item = Option<usize>>) -> (BTreeMap<usize, f64>, f64, f64) {
+    let ranks: Vec<_> = ranks.collect();
+    assert!(!ranks.is_empty());
+    let n = ranks.len() as f64;
+    let recall = RECALL_KS
+        .iter()
+        .map(|&k| {
+            (
+                k,
+                ranks.iter().flatten().filter(|&&r| r <= k).count() as f64 / n,
+            )
+        })
+        .collect();
+    let mrr = ranks.iter().flatten().map(|&r| 1.0 / r as f64).sum::<f64>() / n;
+    let ndcg = ranks
+        .iter()
+        .flatten()
+        .filter(|&&r| r <= 5)
+        .map(|&r| 1.0 / (r as f64 + 1.0).log2())
+        .sum::<f64>()
+        / n;
+    (recall, mrr, ndcg)
+}
+
+#[test]
+fn passage_rank_metrics_use_rank_and_count_misses() {
+    let (recall, mrr, ndcg) = rank_metrics([Some(6), None, Some(1), Some(3)].into_iter());
+    assert_eq!(
+        [recall[&1], recall[&3], recall[&5], recall[&10]],
+        [0.25, 0.5, 0.5, 0.75]
+    );
+    assert!((mrr - 0.375).abs() < 1e-10);
+    assert!((ndcg - 0.375).abs() < 1e-10);
+}
+
 #[tokio::test]
 async fn passage_index_frozen_eval() {
     let corpus = make_corpus();
@@ -381,7 +417,7 @@ async fn passage_index_frozen_eval() {
 
     // Run evaluation probes with both page-mode and passage-mode
     let mut page_mode_hits = 0;
-    let mut passage_mode_hits = 0;
+    let mut lexical_ranks = Vec::new();
 
     for (query, expected_path, category, _desc) in &probes {
         let start = Instant::now();
@@ -406,14 +442,10 @@ async fn passage_index_frozen_eval() {
             page_mode_hits += 1;
         }
 
-        let rank = if found {
-            page_hits
-                .iter()
-                .position(|hit| hit.path.as_str() == *expected_path)
-                .map(|p| p + 1)
-        } else {
-            None
-        };
+        let rank = page_hits
+            .iter()
+            .position(|hit| hit.path.as_str() == *expected_path)
+            .map(|p| p + 1);
 
         category_hits
             .entry(category.to_string())
@@ -438,10 +470,15 @@ async fn passage_index_frozen_eval() {
             .await
             .expect("search passages");
 
-        if !passage_hits.is_empty() {
-            passage_mode_hits += 1;
-        }
+        lexical_ranks.push(
+            passage_hits
+                .iter()
+                .position(|hit| hit.page_path.as_str() == *expected_path)
+                .map(|p| p + 1),
+        );
     }
+    let (lexical_recall, lexical_mrr, lexical_ndcg) = rank_metrics(lexical_ranks.iter().copied());
+    let passage_mode_hits = lexical_ranks.iter().flatten().filter(|&&r| r <= 5).count();
 
     // Dense-enabled probe loop: same probes, but now with a real query vector
     // and the {provider, model, dim} triple matching the seeded rows, so the
@@ -486,14 +523,10 @@ async fn passage_index_frozen_eval() {
         if dense_found {
             dense_passage_mode_hits += 1;
         }
-        let dense_rank = if dense_found {
-            dense_hits
-                .iter()
-                .position(|hit| hit.page_path.as_str() == *expected_path)
-                .map(|p| p + 1)
-        } else {
-            None
-        };
+        let dense_rank = dense_hits
+            .iter()
+            .position(|hit| hit.page_path.as_str() == *expected_path)
+            .map(|p| p + 1);
         dense_passage_hits
             .entry(category.to_string())
             .and_modify(|v| v.push(dense_found));
@@ -502,96 +535,9 @@ async fn passage_index_frozen_eval() {
             .and_modify(|v| v.push(dense_rank));
     }
 
-    // Dense-enabled metric aggregation (mirrors the lexical aggregation).
-    let mut dense_passage_recall_at_k: BTreeMap<usize, f64> = BTreeMap::new();
-    for &k in RECALL_KS {
-        let mut hits_at_k = 0;
-        for ranks in dense_passage_ranks.values() {
-            for (i, rank) in ranks.iter().enumerate() {
-                if i < k && rank.is_some() {
-                    hits_at_k += 1;
-                }
-            }
-        }
-        dense_passage_recall_at_k.insert(k, hits_at_k as f64 / probes.len() as f64);
-    }
-    let dense_mrr: f64 = {
-        let scores: Vec<f64> = dense_passage_ranks
-            .values()
-            .flat_map(|ranks| ranks.iter().flatten().map(|r| 1.0 / *r as f64))
-            .collect();
-        if scores.is_empty() {
-            0.0
-        } else {
-            scores.iter().sum::<f64>() / scores.len() as f64
-        }
-    };
-    let dense_ndcg: f64 = {
-        let per_probe: Vec<f64> = dense_passage_ranks
-            .values()
-            .flat_map(|ranks| {
-                ranks.iter().map(|maybe_rank| match maybe_rank {
-                    Some(r) if *r <= 5 => 1.0 / ((*r as f64) + 1.0).log2(),
-                    _ => 0.0,
-                })
-            })
-            .collect();
-        if per_probe.is_empty() {
-            0.0
-        } else {
-            per_probe.iter().sum::<f64>() / per_probe.len() as f64
-        }
-    };
-
-    // Calculate recall@k metrics
-    let mut recall_at_k: BTreeMap<usize, f64> = BTreeMap::new();
-    let total_probes = probes.len() as f64;
-
-    for &k in RECALL_KS {
-        let mut hits_at_k = 0;
-        for ranks in category_ranks.values() {
-            for (i, rank) in ranks.iter().enumerate() {
-                if i < k && rank.is_some() {
-                    hits_at_k += 1;
-                }
-            }
-        }
-        recall_at_k.insert(k, hits_at_k as f64 / total_probes);
-    }
-
-    // Calculate MRR (Mean Reciprocal Rank)
-    let mrr_scores: Vec<f64> = category_ranks
-        .values()
-        .flat_map(|ranks| ranks.iter().flatten().map(|r| 1.0 / *r as f64))
-        .collect();
-    let mrr = if mrr_scores.is_empty() {
-        0.0
-    } else {
-        mrr_scores.iter().sum::<f64>() / mrr_scores.len() as f64
-    };
-
-    // Calculate nDCG@5.
-    // Each probe has exactly one relevant document, so IDCG@5 = 1/log2(1+1) = 1
-    // (the ideal ranking places the single relevant item at rank 1). DCG@5 for
-    // a hit at `rank` is 1/log2(rank+1) (standard log2(rank+1) discount, not
-    // log2(rank) — log2(1)=0 would divide by zero for a rank-1 hit and yield
-    // +inf, which is a bug, not a perfect score). nDCG@5 per probe is then
-    // DCG@5 / IDCG@5 = 1/log2(rank+1), and a probe with no hit in the top 5
-    // contributes 0. Averaged over every probe, not just the ones that hit.
-    let ndcg_per_probe: Vec<f64> = category_ranks
-        .values()
-        .flat_map(|ranks| {
-            ranks.iter().map(|maybe_rank| match maybe_rank {
-                Some(r) if *r <= 5 => 1.0 / ((*r as f64) + 1.0).log2(),
-                _ => 0.0,
-            })
-        })
-        .collect();
-    let ndcg = if ndcg_per_probe.is_empty() {
-        0.0
-    } else {
-        ndcg_per_probe.iter().sum::<f64>() / ndcg_per_probe.len() as f64
-    };
+    let (dense_passage_recall_at_k, dense_mrr, dense_ndcg) =
+        rank_metrics(dense_passage_ranks.values().flatten().copied());
+    let (recall_at_k, mrr, ndcg) = rank_metrics(category_ranks.values().flatten().copied());
 
     // Latency statistics
     probe_latencies.sort();
@@ -642,7 +588,9 @@ async fn passage_index_frozen_eval() {
         passage_mode_hits,
         probes.len()
     );
-    eprintln!("  Passage mode accessible: Yes");
+    eprintln!(
+        "  Lexical passage recall: {lexical_recall:?}, MRR: {lexical_mrr:.3}, nDCG@5: {lexical_ndcg:.3}"
+    );
     eprintln!();
 
     // Dense-enabled report (post-G2 dense phase).
@@ -677,21 +625,21 @@ async fn passage_index_frozen_eval() {
     eprintln!("Dense-vs-lexical deltas (passage-mode):");
     eprintln!(
         "  recall@5:  {:.3} -> {:.3}  ({:+.3})",
-        recall_at_5,
+        lexical_recall[&5],
         dense_passage_recall_at_5,
-        dense_passage_recall_at_5 - recall_at_5
+        dense_passage_recall_at_5 - lexical_recall[&5]
     );
     eprintln!(
         "  MRR:       {:.3} -> {:.3}  ({:+.3})",
-        mrr,
+        lexical_mrr,
         dense_mrr,
-        dense_mrr - mrr
+        dense_mrr - lexical_mrr
     );
     eprintln!(
         "  nDCG@5:    {:.3} -> {:.3}  ({:+.3})",
-        ndcg,
+        lexical_ndcg,
         dense_ndcg,
-        dense_ndcg - ndcg
+        dense_ndcg - lexical_ndcg
     );
     eprintln!();
     eprintln!("System Metrics (dense phase):");

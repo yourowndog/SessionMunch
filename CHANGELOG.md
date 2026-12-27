@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Correct passage evaluation to score the expected page at its actual rank, count misses as zero and compare fused results with lexical passages.
 - Update git2 to 0.22.0 and its vendored libgit2 dependency for RUSTSEC-2026-0706.
 - Fixed global hybrid retrieval hard filters: empty filter lists
   (`machine`, `harness`, `kinds`, `source_projects`) were rejected instead
