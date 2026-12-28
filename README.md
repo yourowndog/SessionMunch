@@ -6,6 +6,8 @@
 
 **Pick up in Codex where you left off in Claude Code.**
 
+[**Download v0.2.1**](https://github.com/yourowndog/SessionMunch/releases/tag/v0.2.1) · Linux, macOS and Windows · Experimental · [What changed since v0.1.0](#whats-new-in-v021)
+
 A new agent can read your diff. What it can't see is the hour you spent ruling out the obvious fix.
 
 SessionMunch makes your coding sessions searchable across tools and machines. Connect an agent or import past sessions, then ask the next one:
@@ -18,9 +20,24 @@ The agent can search project notes with `memory_query`, then use `memory_search_
 
 **Runs locally.** One Rust binary, Markdown files you can read, and SQLite for history and search. Full-text search works without an API key. Connect clients over MCP or HTTP, or search from the terminal.
 
+## What's new in v0.2.1
+
+Suppose you tried one fix on Monday and replaced it on Tuesday. Passage search used to return both versions of the same note. It now excludes superseded, retired and expired pages before choosing the top results. This works on existing data without reindexing. An old decision on a separate page can still appear.
+
+- **Find the fix inside a list or code block.** Newly indexed passages include Markdown lists, code blocks, tables and quotes. Older pages may need reindexing to pick up text the previous indexer skipped.
+- **Follow a search hit back to the session.** With the right project and owner access, an agent can read a short digest, step through the timeline, inspect nearby events or fetch part of an imported artifact.
+- **Resume longer sessions.** New multi-part summaries retain a breakdown by segment and up to six decisions, up from three.
+- **Catch missing results.** `sessionmunch status --json` reports mismatched record IDs even when the index and source have equal row counts. [See a worked example](docs/search-integrity.md).
+
+[Compare the two public releases](https://github.com/yourowndog/SessionMunch/compare/v0.1.0...v0.2.1) · [Retrieval tests and limits](#how-we-test-retrieval)
+
 ## Install
 
-For the current code, build from source on Linux with Rust 1.95 or later.
+[Download v0.2.1 and its SHA-256 checksums](https://github.com/yourowndog/SessionMunch/releases/tag/v0.2.1). Choose Linux or macOS for x86_64 or ARM64, or the Windows x86_64 ZIP. The [Linux and macOS installer](https://github.com/yourowndog/SessionMunch/blob/v0.2.1/install.sh) verifies the archive before installation.
+
+Already using SessionMunch? Back up your data first. If several clients share one server, update and restart that server to get the search fixes. Updating a client alone leaves server-side search unchanged.
+
+To build the current development branch on Linux with Rust 1.95 or later:
 
 ```sh
 git clone https://github.com/yourowndog/SessionMunch.git
@@ -28,8 +45,6 @@ cd SessionMunch
 cargo build --locked --release --bin sessionmunch
 install -Dm755 target/release/sessionmunch ~/.local/bin/sessionmunch
 ```
-
-For prebuilt binaries, check the [release assets](https://github.com/yourowndog/SessionMunch/releases) for your platform. The [Linux and macOS installer](install.sh) downloads the latest published archive and checks its SHA-256 checksum. A release can lag behind this branch.
 
 <details>
 <summary>Docker, Arch Linux and other installation options</summary>
