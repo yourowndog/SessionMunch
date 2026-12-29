@@ -215,6 +215,34 @@ fn imported_transcript_answers_when_did_we_run_x() {
     assert_eq!(elsewhere.as_array().unwrap().len(), 0);
 }
 
+#[test]
+fn corrupt_codex_archive_reports_machine_harness_and_loss() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let sessions = home.join(".codex/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join("corrupt.jsonl.zst"), b"bad frame").unwrap();
+    let report = run_json(
+        child(&tmp.path().join("data"), &home, "http://127.0.0.1:1").args([
+            "import",
+            "sessions",
+            "--since",
+            "all",
+            "--harness",
+            "codex",
+            "--dry-run",
+            "--json",
+        ]),
+    );
+    assert!(!report["machine"].as_str().unwrap().is_empty());
+    let source = &report["harnesses"][0];
+    assert_eq!(source["harness"], "codex");
+    assert_eq!(source["events_queued"], 0);
+    let losses = source["losses"].as_array().unwrap();
+    assert_eq!(losses.len(), 1);
+    assert!(losses[0].as_str().unwrap().contains("corrupt.jsonl.zst"));
+}
+
 /// A snapshot outlives its live store: once the native transcript is gone,
 /// `import sessions --from-snapshots` still delivers it, and the payload the
 /// import cut to a head and tail comes back whole from `artifact get`.
@@ -267,6 +295,22 @@ fn snapshot_imports_after_the_live_store_is_gone_and_artifacts_read_back() {
         imported["harnesses"][0]["artifacts_uploaded"], 1,
         "{imported}"
     );
+    let repeat = run_json(child(&node_data, &home, &url).args([
+        "import",
+        "sessions",
+        "--from-snapshots",
+        "--since",
+        "all",
+        "--harness",
+        "claude",
+        "--json",
+    ]));
+    let source = &repeat["harnesses"][0];
+    assert_eq!(source["sessions_found"], 1, "{repeat}");
+    assert_eq!(source["sessions_with_new_events"], 0, "{repeat}");
+    assert_eq!(source["events_queued"], 0, "{repeat}");
+    assert_eq!(source["artifacts_uploaded"], 0, "{repeat}");
+    assert_eq!(repeat["events_delivered"], 0, "{repeat}");
     let leftovers: Vec<_> = std::fs::read_dir(node_data.join("history-import"))
         .unwrap()
         .filter_map(Result::ok)

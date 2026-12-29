@@ -618,6 +618,35 @@ mod tests {
     }
 
     #[test]
+    fn opencode2_history_distinguishes_legacy_missing_and_corrupt_stores() {
+        let home = tempfile::tempdir().unwrap();
+        let path = opencode_db(home.path(), None);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let discover =
+            || discover_harness_history(ManagedHarness::OpenCode2, home.path(), UNIX_EPOCH);
+        assert_eq!(discover().status, StoreStatus::Missing);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE session(id TEXT, directory TEXT, time_updated INTEGER);
+             INSERT INTO session VALUES('ses_old', '/legacy', 100);",
+        )
+        .unwrap();
+        assert_eq!(discover().status, StoreStatus::Missing);
+        db.execute_batch(
+            "CREATE TABLE session_v2(id TEXT, directory TEXT, time_updated INTEGER);
+             INSERT INTO session_v2 VALUES('ses_new', '/current', 200);",
+        )
+        .unwrap();
+        drop(db);
+        let found = discover();
+        assert_eq!(found.status, StoreStatus::Found);
+        assert_eq!(found.sessions.len(), 1);
+        assert_eq!(found.sessions[0].native_session_id, "ses_new");
+        std::fs::write(path, b"invalid sqlite").unwrap();
+        assert!(matches!(discover().status, StoreStatus::Unreadable(_)));
+    }
+
+    #[test]
     fn discovery_is_cwd_independent_and_reports_missing_stores() {
         let home = tempfile::tempdir().unwrap();
         let claude = discover_harness_history(ManagedHarness::Claude, home.path(), UNIX_EPOCH);
