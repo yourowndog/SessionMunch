@@ -82,6 +82,36 @@ pub struct DiscoveredSession {
     location: SessionLocation,
 }
 
+impl DiscoveredSession {
+    /// Export a staged snapshot. File cursors normally include the absolute
+    /// path, but every snapshot import gets a different temporary home.
+    /// Only skip an exact repeat. A changed blob is replayed from the start
+    /// so an in-place rewrite cannot hide records behind an old byte offset.
+    ///
+    /// # Errors
+    /// Returns an error when the staged source cannot be read or decoded.
+    pub fn export_snapshot(&self, home: &Path, cursor: Option<&str>) -> Result<ExportedTranscript> {
+        let SessionLocation::File(path) = &self.location else {
+            return export_discovered(self, home, cursor);
+        };
+        let mut digest = Sha256::new();
+        std::io::copy(&mut std::fs::File::open(path)?, &mut digest)?;
+        let key = format!("snapshot-v1:{:x}", digest.finalize());
+        if cursor == Some(key.as_str()) {
+            return Ok(ExportedTranscript {
+                native_session_id: self.native_session_id.clone(),
+                source_cursor: Some(key),
+                ..Default::default()
+            });
+        }
+        let mut export = export_discovered(self, home, None)?;
+        if export.losses.is_empty() && export.source_cursor.is_some() {
+            export.source_cursor = Some(key);
+        }
+        Ok(export)
+    }
+}
+
 /// Discovery result for one harness.
 #[derive(Clone, Debug)]
 pub struct HarnessDiscovery {
@@ -615,6 +645,36 @@ mod tests {
         assert_eq!(replay.events.len(), 2, "changed prefix must replay");
         assert_eq!(replay.events[0].content, "rewritten");
         assert!(export_jsonl(ManagedHarness::Codex, &corrupt, id, None).is_err());
+    }
+
+    #[test]
+    fn staged_snapshot_skips_identical_bytes_but_replays_rewritten_content() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("test.jsonl");
+        let id = "4f6e1a52-0000-4000-8000-000000000001";
+        let session = DiscoveredSession {
+            harness: ManagedHarness::Claude,
+            native_session_id: id.to_owned(),
+            cwd: None,
+            updated_at: UNIX_EPOCH,
+            location: SessionLocation::File(path.clone()),
+        };
+        let line = r#"{"type":"user","sessionId":"4f6e1a52-0000-4000-8000-000000000001","cwd":"/repo","message":{"role":"user","content":"before"},"uuid":"u1","timestamp":"2026-10-19T00:00:00Z"}"#;
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let first = session.export_snapshot(home.path(), None).unwrap();
+        let cursor = first.source_cursor.as_deref();
+        assert_eq!(first.events.len(), 1);
+        assert!(
+            session
+                .export_snapshot(home.path(), cursor)
+                .unwrap()
+                .events
+                .is_empty()
+        );
+        std::fs::write(&path, format!("{}\n", line.replace("before", "edited"))).unwrap();
+        let changed = session.export_snapshot(home.path(), cursor).unwrap();
+        assert_eq!(changed.events.len(), 1);
+        assert_ne!(changed.source_cursor, first.source_cursor);
     }
 
     #[test]

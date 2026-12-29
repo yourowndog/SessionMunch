@@ -220,6 +220,7 @@ pub async fn run(config: &Config, host: &HostEnv, args: ImportSessionsArgs) -> R
             config,
             &discovery,
             &home,
+            staging.is_some(),
             &machine,
             &sanitizer,
             spool.as_ref(),
@@ -593,6 +594,7 @@ async fn import_harness(
     config: &Config,
     discovery: &HarnessDiscovery,
     home: &Path,
+    staged: bool,
     machine: &str,
     sanitizer: &Sanitizer,
     spool: Option<&Spool>,
@@ -608,7 +610,13 @@ async fn import_harness(
         hosted: None,
         cwd: session.cwd.as_deref(),
         agent: discovery.harness.agent_kind(),
-        export: Box::new(move |cursor| export_discovered(session, home, cursor)),
+        export: Box::new(move |cursor| {
+            if staged {
+                session.export_snapshot(home, cursor)
+            } else {
+                export_discovered(session, home, cursor)
+            }
+        }),
     });
     import_sessions(
         config,
