@@ -25,7 +25,7 @@ Run from the repository root with a Rust toolchain.
 ```sh
 cargo test --locked -p sessionmunch-workstream --lib history_import::tests
 cargo test --locked -p sessionmunch-workstream --lib hermes_history::tests
-cargo test --locked --test history_import_e2e
+cargo test --locked -p sessionmunch-cli --test suite history_import_e2e::
 ```
 
 For replay, check both the local queue and the hub. A hub that deduplicates every repeated event can still receive redundant artifact uploads.
