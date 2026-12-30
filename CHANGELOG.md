@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed redundant event queuing and artifact uploads when replaying an unchanged file snapshot after a successful import. (#60)
+
 ## [0.2.1] - 2026-12-27
 
 SessionMunch 0.2.1 is the first downloadable release in the 0.2 series.
