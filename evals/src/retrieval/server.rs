@@ -14,6 +14,9 @@ use anyhow::{Context, Result, bail};
 /// Fixed bearer for the eval server (ephemeral data dir, loopback bind).
 pub const EVAL_AUTH_TOKEN: &str = "sessionmunch-eval-token";
 
+/// Server stderr, inside the data dir so `--keep-data-dir` preserves it.
+const SERVER_LOG: &str = "eval-server.log";
+
 pub struct EvalServer {
     child: Child,
     pub base_url: String,
@@ -27,7 +30,7 @@ pub struct EvalServer {
 pub enum EvalEmbeddings {
     /// Deterministic zero-LLM mode: no embedder at all.
     None,
-    /// In-process local embeddings (all-MiniLM-L6-v2). The model files
+    /// In-process local embeddings (the shipped local model). The files
     /// must already sit in the given models root; the harness seeds the
     /// server's data dir from there so the server never fetches.
     Local,
@@ -68,8 +71,10 @@ impl EvalServer {
         if embeddings == EvalEmbeddings::Local {
             let src = models_root
                 .ok_or_else(|| anyhow::anyhow!("local embeddings need a models root"))?
-                .join("all-MiniLM-L6-v2");
-            let dest = data_dir_path.join("models/all-MiniLM-L6-v2");
+                .join(sessionmunch_llm::LOCAL_MODEL);
+            let dest = data_dir_path
+                .join("models")
+                .join(sessionmunch_llm::LOCAL_MODEL);
             std::fs::create_dir_all(&dest)?;
             for entry in std::fs::read_dir(&src).context("reading model dir")? {
                 let entry = entry?;
@@ -109,9 +114,13 @@ impl EvalServer {
                 cmd.env("SESSIONMUNCH_EMBEDDING_PROVIDER", "local");
             }
         }
+        // A file, not a pipe: nobody reads the pipe during a run, so a chatty
+        // server would fill it and hang the benchmark.
+        let log = std::fs::File::create(data_dir_path.join(SERVER_LOG))
+            .context("creating eval server log")?;
         let child = cmd
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(log)
             .spawn()
             .with_context(|| format!("spawning {} serve", server_bin.display()))?;
 
@@ -138,11 +147,8 @@ impl EvalServer {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(status) = self.child.try_wait()? {
-                let mut err = String::new();
-                if let Some(mut stderr) = self.child.stderr.take() {
-                    use std::io::Read as _;
-                    let _ = stderr.read_to_string(&mut err);
-                }
+                let err = std::fs::read_to_string(self.data_dir_path.join(SERVER_LOG))
+                    .unwrap_or_default();
                 bail!("eval server exited during startup ({status}): {err}");
             }
             if client

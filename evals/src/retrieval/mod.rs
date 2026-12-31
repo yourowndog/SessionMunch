@@ -45,6 +45,11 @@ pub struct RetrievalArgs {
     #[arg(long)]
     sample: Option<usize>,
 
+    /// Score every Nth question. The dataset is grouped by question type,
+    /// so a stride samples every type where a prefix does not.
+    #[arg(long, default_value_t = 1)]
+    stride: usize,
+
     /// Cutoffs for hit@k / recall@k.
     #[arg(long, value_delimiter = ',', default_values_t = vec![1, 3, 5, 10])]
     ks: Vec<usize>,
@@ -62,7 +67,7 @@ pub struct RetrievalArgs {
     keep_data_dir: bool,
 
     /// Embedding mode: `none` (zero-LLM, the default) or `local`
-    /// (in-process all-MiniLM-L6-v2; the model is fetched once into
+    /// (in-process the shipped local model, which is fetched once into
     /// `evals/models/`, checksum-pinned).
     #[arg(long, default_value = "none")]
     embeddings: String,
@@ -81,6 +86,7 @@ pub async fn run(args: RetrievalArgs) -> Result<()> {
     }
     let mut questions = dataset::load(&args.dataset)?;
     let total_loaded = questions.len();
+    questions = questions.into_iter().step_by(args.stride.max(1)).collect();
     if let Some(n) = args.sample {
         questions.truncate(n);
     }
@@ -175,7 +181,15 @@ pub async fn run(args: RetrievalArgs) -> Result<()> {
                 hit_at_max = score.hit_at.values().next_back().copied().unwrap_or(0.0),
                 "scored"
             );
-            anyhow::Ok(score)
+            let candidates = serde_json::json!({
+                "question_id": q.question_id,
+                "question_type": q.question_type,
+                "project": project_for(&q),
+                "query": q.question,
+                "evidence": evidence,
+                "candidates": retrieved,
+            });
+            anyhow::Ok((score, candidates))
         });
     }
 
@@ -183,10 +197,14 @@ pub async fn run(args: RetrievalArgs) -> Result<()> {
     // the other 499, but a partial run must never masquerade as a
     // publishable number either — any failure aborts before reporting.
     let mut scores = Vec::new();
+    let mut candidates = Vec::new();
     let mut failures = Vec::new();
     while let Some(res) = tasks.join_next().await {
         match res.context("task panicked")? {
-            Ok(score) => scores.push(score),
+            Ok((score, line)) => {
+                scores.push(score);
+                candidates.push(line);
+            }
             Err(e) => failures.push(format!("{e:#}")),
         }
     }
@@ -228,6 +246,10 @@ pub async fn run(args: RetrievalArgs) -> Result<()> {
         run_dir.join("report.json"),
         serde_json::to_vec_pretty(&rep)?,
     )?;
+    // The ranked candidates, so another reranker can be scored offline on
+    // exactly what this run retrieved.
+    let lines: Vec<String> = candidates.iter().map(ToString::to_string).collect();
+    std::fs::write(run_dir.join("candidates.jsonl"), lines.join("\n"))?;
     let md = report::to_markdown(&rep);
     std::fs::write(run_dir.join("report.md"), &md)?;
     println!("{md}");
