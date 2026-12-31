@@ -2301,7 +2301,7 @@ pub struct WritePageRequest {
     /// without an HTTP request layer.
     pub author_id: Option<sessionmunch_core::UserId>,
     /// Evidence sources backing this write (P2,
-    /// docs/design-hindsight-borrowings.md §3), forwarded verbatim to
+    /// docs/history/design-hindsight-borrowings.md §3), forwarded verbatim to
     /// [`sessionmunch_core::NewPage::evidence`]. Populated by the
     /// consolidator from the session(s) it drew on; empty for every
     /// other caller (MCP tool, admin endpoints, lint rewriters).

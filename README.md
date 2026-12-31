@@ -20,6 +20,22 @@ The agent can search project notes with `memory_query`, then use `memory_search_
 
 **Runs locally.** One Rust binary, Markdown files you can read, and SQLite for history and search. Full-text search works without an API key. Connect clients over MCP or HTTP, or search from the terminal.
 
+## Built on ai-memory, and what this project adds
+
+SessionMunch started from Fabio Akita's [ai-memory](https://github.com/akitaonrails/ai-memory) v2.2.1 (MIT). The storage core, the wiki, most agent integrations and the managed-session launcher come from there. These parts were built here:
+
+| Added | What it does | Code |
+| --- | --- | --- |
+| Session event history | Keeps each session's prompts, commands and errors as searchable events, so an agent can check what happened | [`session_events.rs`](crates/sessionmunch-store/src/session_events.rs) |
+| Past session import | Copies sessions out of each tool's own files without changing them, and can be repeated safely | [`history_import.rs`](crates/sessionmunch-workstream/src/history_import.rs), [`snapshot.rs`](crates/sessionmunch-workstream/src/snapshot.rs) |
+| Session cards | Builds a short factual summary with no AI model. Every fact points back to its event | [`digest.rs`](crates/sessionmunch-workstream/src/digest.rs) |
+| Checked AI summaries | Optional. Each claim must cite an event, and claims that contradict the record are removed | [`session_summary.rs`](crates/sessionmunch-consolidate/src/session_summary.rs) |
+| Several machines, one history | Queues events while the server is unreachable and sends them later without duplicates | [`spool.rs`](crates/sessionmunch-workstream/src/spool.rs), [`drain.rs`](crates/sessionmunch-workstream/src/drain.rs) |
+| Evidence storage | Compresses large tool output, names it by its hash and checks it on every read | [`artifact.rs`](crates/sessionmunch-workstream/src/artifact.rs) |
+| Hermes Agent plugin | Lets Hermes use SessionMunch as its memory | [`companions/hermes-sessionmunch`](companions/hermes-sessionmunch) |
+
+It also changed passage search to drop outdated notes before ranking. See [how we test retrieval](#how-we-test-retrieval) and the full [acknowledgements](docs/acknowledgements.md).
+
 ## What's new in v0.2.1
 
 Suppose you tried one fix on Monday and replaced it on Tuesday. Passage search used to return both versions of the same note. It now excludes superseded, retired and expired pages before choosing the top results. This works on existing data without reindexing. An old decision on a separate page can still appear.
@@ -192,13 +208,9 @@ No sanitizer is magic—treat any machine that can read your repositories accord
 - **[Service & Supervision](docs/service-supervision.md)** & **[Privacy & Threat Model](docs/privacy-security.md)**
 - **[Benchmarks](docs/benchmarks/README.md)**, **[Upgrade & Backup](docs/upgrade-backup.md)**, & **[Troubleshooting](docs/troubleshooting.md)**
 
-## Project Lineage & Acknowledgements
+## Acknowledgements
 
-SessionMunch extends Fabio Akita’s [ai-memory](https://github.com/akitaonrails/ai-memory) v2.2.1 and retains the upstream MIT license and copyright attribution.
-
-The name and approach to indexing were inspired by jCodeMunch and jDocMunch.
-
-Additional influences and prior art (Karpathy LLM Wiki, `basic-memory`, `agentmemory`, `cognee`, Hermes Agent, JEV, A-MEM) are credited in [`docs/acknowledgements.md`](docs/acknowledgements.md).
+The upstream MIT license and copyright are retained. The name and approach to indexing were inspired by jCodeMunch and jDocMunch. Other influences are credited in [`docs/acknowledgements.md`](docs/acknowledgements.md).
 
 ## License
 

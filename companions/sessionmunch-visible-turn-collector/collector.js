@@ -9,7 +9,8 @@
 //
 // Two output lanes:
 // - canonical (`drain()`): `sessionmunch.observed-visible-turn.v1`, ONLY when
-//   the element carries a native message UUID and the turn is final.
+//   the element carries a native message ID and the turn is final. The ID is a
+//   UUID, or for Gemini the exchange ID `r_<16 hex>` (unique with the role).
 // - provisional (`drainProvisional()`, opt-in via options.provisional): for
 //   surfaces without native message IDs. Each observed element gets a random
 //   observation UUID (never ordinal or text-derived); a text change on the same
@@ -35,6 +36,7 @@
     }
     const surface = (options && options.surface) || "web";
     const provisionalEnabled = Boolean(options && options.provisional);
+    const maxWaitMs = options && Number.isFinite(options.maxWaitMs) ? options.maxWaitMs : 1000;
     const settleMs = options && Number.isFinite(options.settleMs) ? options.settleMs : 250;
     const newUuid = (options && options.uuid) || (() => global.crypto.randomUUID());
     const conversationPattern = new RegExp(profile.conversationIdPattern);
@@ -77,6 +79,7 @@
     }
 
     const GEMINI_ID = /^[A-Za-z0-9_-]{1,128}$/;
+    const GEMINI_TURN_ID = /^r_[0-9a-f]{16}$/;
     function conversationId() {
       const match = conversationPattern.exec(profile.pathOnly ? global.location.pathname : global.location.href);
       const id = match && match[1];
@@ -125,7 +128,39 @@
       return profile.streamingSelector ? "final" : "unknown";
     }
 
-    function visibleText(element) {
+    // Rendered text of `root` without the parts `skip` matches anywhere inside
+    // it. innerText cannot leave out a control in the middle of a message.
+    function renderedText(root, skip) {
+      let out = "";
+      const line = () => { if (out && !out.endsWith("\n")) out += "\n"; };
+      const walk = (node, pre) => {
+        if (node.nodeType === 3) {
+          const text = pre ? node.data : node.data.replace(/\s+/g, " ");
+          out += !pre && (out === "" || /\s$/.test(out)) ? text.replace(/^ /, "") : text;
+          return;
+        }
+        if (node.nodeType !== 1 || (skip && node.matches(skip))) return;
+        if (node.tagName === "BR") { out += "\n"; return; }
+        const style = global.getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden") return;
+        const cell = style.display === "table-cell";
+        const block = !cell && !/^(inline|contents)/.test(style.display);
+        if (block) line();
+        for (const child of node.childNodes) walk(child, /^(pre|break-spaces)/.test(style.whiteSpace));
+        if (cell) out += "\t";
+        if (block) line();
+      };
+      walk(root, false);
+      return out.replace(/[ \t]+\n/g, "\n").replace(/^\n+|\s+$/g, "");
+    }
+
+    function visibleText(element, role) {
+      if (profile.textSelectors) {
+        const found = [...element.querySelectorAll(profile.textSelectors[role])]
+          .filter((e) => !(profile.textSkipSelector && e.closest(profile.textSkipSelector)));
+        return found.filter((e) => !found.some((o) => o !== e && o.contains(e)))
+          .map((e) => renderedText(e, profile.textSkipSelector)).filter(Boolean).join("\n\n");
+      }
       const target = profile.textSelector ? element.querySelector(profile.textSelector) : element;
       // innerText follows rendering, so hidden content is omitted. No trimming
       // or scrubbing here: the Rust host is the only normalizer.
@@ -156,6 +191,13 @@
       return text;
     }
 
+    function nativeId(element, role) {
+      const raw = profile.messageIdResolver ? profile.messageIdResolver(element, role) :
+        (profile.messageIdAttribute ? element.getAttribute(profile.messageIdAttribute) : null);
+      if (provider === "gemini") return raw && GEMINI_TURN_ID.test(raw) ? raw : null;
+      return raw && UUID.test(raw) ? raw.toLowerCase() : null;
+    }
+
     function scan() {
       if (!observer && started) return;
       if (options?.enrolledConversationId && conversationId() !== options.enrolledConversationId) {
@@ -177,11 +219,6 @@
         for (const { element } of found) countOnce("no_conversation_id", element);
         return;
       }
-      const nativeId = (element, role) => {
-        const raw = profile.messageIdResolver ? profile.messageIdResolver(element, role) :
-          (profile.messageIdAttribute ? element.getAttribute(profile.messageIdAttribute) : null);
-        return raw && UUID.test(raw) ? raw.toLowerCase() : null;
-      };
       // Untimed ChatGPT history stays provisional. Only a new accepted user ID
       // seen during a real streaming episode can establish a fresh pair.
       if (profile.livePairOnly) {
@@ -209,7 +246,7 @@
           countOnce("non_final", element);
           return;
         }
-        const text = visibleText(element);
+        const text = visibleText(element, role);
         if (text.trim().length === 0) return;
         const rawId = nativeId(element, role);
         const now = new Date().toISOString();
@@ -219,8 +256,10 @@
             return;
           }
           const messageId = rawId.toLowerCase();
-          if (state.lastCanonical.get(messageId) === text) return;
-          state.lastCanonical.set(messageId, text);
+          // A Gemini prompt and its reply share one exchange ID.
+          const key = `${role}:${messageId}`;
+          if (state.lastCanonical.get(key) === text) return;
+          state.lastCanonical.set(key, text);
           const record = {
             schema: SCHEMA, provider, surface, conversation_id: conversation,
             message_id: messageId, role, final: true, text, observed_at: now,
@@ -260,18 +299,34 @@
     let observer = null;
     let started = false;
     let timer = null;
+    let waitingSince = null;
+    // Debounced, but a long unbroken stream still gets a scan every maxWaitMs:
+    // live-only profiles must see an exchange while it streams.
     function schedule() {
+      const now = Date.now();
+      if (waitingSince === null) waitingSince = now;
       if (timer !== null) global.clearTimeout(timer);
-      timer = global.setTimeout(() => { timer = null; scan(); }, settleMs);
+      const wait = Math.max(0, Math.min(settleMs, waitingSince + maxWaitMs - now));
+      timer = global.setTimeout(() => { timer = null; waitingSince = null; scan(); }, wait);
+    }
+    // Content-free: whether the page still has the shape this profile expects.
+    // "no_turns" and "no_ids" mean the provider changed its page.
+    function shape() {
+      if (!conversationId()) return "ok";
+      const found = turns();
+      if (found.length === 0) return "no_turns";
+      return found.some(({ element, role }) => nativeId(element, role)) ? "ok" : "no_ids";
     }
     function stop() {
       if (observer) observer.disconnect();
       observer = null;
       if (timer !== null) global.clearTimeout(timer);
       timer = null;
+      waitingSince = null;
     }
     return {
       scan,
+      shape,
       start() {
         started = true;
         observer = new global.MutationObserver(schedule);

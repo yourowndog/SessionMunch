@@ -518,7 +518,7 @@ impl ReaderPool {
                 true,
             )
             .await?;
-        // Evidence counts (P2, docs/design-hindsight-borrowings.md §3) are
+        // Evidence counts (P2, docs/history/design-hindsight-borrowings.md §3) are
         // explain-only: one batch query over the already-fused result page
         // ids, never a per-hit query on the hot default path.
         let page_ids: Vec<PageId> = hits.iter().map(|(hit, _)| hit.id).collect();

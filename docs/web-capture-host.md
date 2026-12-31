@@ -22,7 +22,7 @@ provisional lane: <data>/capture-host/provisional/provisional-<provider>.ndjson
 - **Host writes.** Each write follows the same order: append one line to a 0600 file, fsync the file, fsync the 0700 directory, then ACK. Startup refuses lane directories or files with group/world permission bits.
 - **Enrollment.** Only `(provider, conversation UUID)` pairs listed by `capture-host enroll` are accepted; anything else gets NACK `not_enrolled`. With no enrollment file, nothing is accepted.
 - **Canonical lane.**
-  - It requires a native conversation UUID, a native message UUID, role user/assistant and `final: true`.
+  - It requires a native conversation UUID, a native message UUID, role user/assistant and `final: true`. Gemini uses its own IDs instead: the case-sensitive chat ID from the URL and the exchange ID `r_<16 hex>`, which identifies a message together with its role.
   - A turn without a message UUID gets NACK `identity_required`. The host never invents IDs and never silently moves the turn to another lane.
   - Records are re-scrubbed by the importer. Scrub is idempotent on its own output (tested), so the event IDs equal the export path's.
 - **Provisional lane.** For surfaces without native message IDs (currently both ChatGPT and Claude web).

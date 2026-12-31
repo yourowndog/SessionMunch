@@ -26,6 +26,7 @@ async function refresh() {
   for (const f of FIELDS) row(list, f, s[f] ?? null);
   const rejected = Object.values(s.rejected || {}).reduce((a, b) => a + b, 0);
   row(list, "rejected", rejected);
+  row(list, "page_shape", reply.page_shape ?? "ok");
   row(list, "checked_at", new Date().toISOString());
 }
 refresh();

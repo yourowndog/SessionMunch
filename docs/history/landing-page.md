@@ -24,7 +24,7 @@ SessionMunch captures what your agents learn, turns it into durable searchable k
 
 Check [GitHub releases](https://github.com/yourowndog/SessionMunch/releases) for available builds. Download a native archive and verify its checksum, or build from source.
 
-[Retrieval measurements](benchmarks/retrieval-2026-12-27.md)
+[Retrieval measurements](../benchmarks/retrieval-2026-12-27.md)
 
 ---
 
@@ -135,7 +135,7 @@ Optional LLM reranking is supported for project/scoped searches and is fail-open
 
 ### Local reranking on main
 
-The v0.2.0 source supports `reranker = "jev"`. JEV scores distinct query terms in candidate titles and snippets, giving more weight to title matches. It runs locally on an existing shortlist without a model call. On the public LongMemEval-S test it lowered first-place hits from 53% to 41%, so leave it off unless your own tests show a gain. It is not the hosted JEV model; see the [comparison](benchmarks/jev-rerank-2026-12-31.md). The v0.1.0 binaries support optional LLM reranking and predate JEV. See the [evaluation and limits](benchmarks/retrieval-2026-12-27.md).
+The v0.2.0 source supports `reranker = "jev"`. JEV scores distinct query terms in candidate titles and snippets, giving more weight to title matches. It runs locally on an existing shortlist without a model call. On the public LongMemEval-S test it lowered first-place hits from 53% to 41%, so leave it off unless your own tests show a gain. It is not the hosted JEV model; see the [comparison](../benchmarks/jev-rerank-2026-12-31.md). The v0.1.0 binaries support optional LLM reranking and predate JEV. See the [evaluation and limits](../benchmarks/retrieval-2026-12-27.md).
 
 ---
 

@@ -161,6 +161,127 @@ pub(crate) fn parse(
     Ok(out)
 }
 
+/// Longest a reply may take, and the clock skew allowed, when pairing a live
+/// exchange (stamped when its reply finished) with an activity entry (stamped
+/// by Google around the prompt).
+const REPLY_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_hours(2);
+const CLOCK_SKEW: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
+/// Remove messages from a Takeout `export` that `live` already holds, so a chat
+/// captured in the browser and later exported is stored once. The two sources
+/// share no message ID: an exchange matches on chat, exact prompt text (ignoring
+/// whitespace) and time, and only when the match is one-to-one. Anything less
+/// certain is kept and counted.
+///
+/// # Errors
+/// Fails only if a transcript cursor cannot be recomputed.
+pub fn drop_live_captured(export: &mut HostedChatExport, live: &HostedChatExport) -> Result<()> {
+    let (mut dropped, mut unclear) = (0usize, 0usize);
+    for chat in &mut export.chats {
+        // Live exchanges: turn ID -> (prompt key, observed at, has reply).
+        let mut turns: BTreeMap<&str, (Option<String>, Option<jiff::Timestamp>, bool)> =
+            BTreeMap::new();
+        for event in live
+            .chats
+            .iter()
+            .filter(|l| l.session_id == chat.session_id)
+            .flat_map(|l| &l.transcript.events)
+        {
+            let Some((turn, role)) = event
+                .source_record_id
+                .as_deref()
+                .and_then(|id| id.rsplit_once(':'))
+            else {
+                continue;
+            };
+            let entry = turns.entry(turn).or_default();
+            if role == "user" {
+                entry.0 = Some(prompt_key(&event.content));
+                entry.1 = event.metadata["observed_at"]
+                    .as_str()
+                    .and_then(|t| t.parse().ok());
+            } else {
+                entry.2 = true;
+            }
+        }
+        let prompts: Vec<(String, jiff::Timestamp)> = chat
+            .transcript
+            .events
+            .iter()
+            .filter(|e| e.role.as_deref() == Some("user"))
+            .filter_map(|e| {
+                let at = e.occurred_at.as_deref()?.parse().ok()?;
+                Some((prompt_key(&e.content), at))
+            })
+            .collect();
+        // Which activity entries could be each live exchange, and how often
+        // each entry is claimed.
+        let mut claims: BTreeMap<jiff::Timestamp, Vec<bool>> = BTreeMap::new();
+        let mut single: Vec<(jiff::Timestamp, bool)> = Vec::new();
+        for (key, seen, has_reply) in turns.values() {
+            let (Some(key), Some(seen)) = (key, seen) else {
+                continue;
+            };
+            let near: Vec<_> = prompts
+                .iter()
+                .filter(|(k, at)| {
+                    let age = seen.duration_since(*at);
+                    k == key && age <= REPLY_WINDOW && age >= -CLOCK_SKEW
+                })
+                .map(|(_, at)| *at)
+                .collect();
+            for at in &near {
+                claims.entry(*at).or_default().push(*has_reply);
+            }
+            match near.as_slice() {
+                [] => {}
+                [at] => single.push((*at, *has_reply)),
+                _ => unclear += 1,
+            }
+        }
+        let mut matched: BTreeMap<String, bool> = BTreeMap::new();
+        for (at, has_reply) in single {
+            if claims.get(&at).is_some_and(|c| c.len() == 1) {
+                matched.insert(at.to_string(), has_reply);
+            } else {
+                unclear += 1;
+            }
+        }
+        if matched.is_empty() {
+            continue;
+        }
+        let before = chat.transcript.events.len();
+        chat.transcript.events.retain(|e| {
+            match e.occurred_at.as_ref().and_then(|t| matched.get(t)) {
+                Some(has_reply) => e.role.as_deref() != Some("user") && !has_reply,
+                None => true,
+            }
+        });
+        dropped += before - chat.transcript.events.len();
+        set_cursor(&mut chat.transcript)?;
+    }
+    export.chats.retain(|c| !c.transcript.events.is_empty());
+    for (count, what) in [
+        (
+            dropped,
+            "messages already captured live, not imported again",
+        ),
+        (
+            unclear,
+            "live exchanges could match several exported ones; both copies kept",
+        ),
+    ] {
+        if count > 0 {
+            export.notes.push(format!("{count} {what}"));
+        }
+    }
+    Ok(())
+}
+
+fn prompt_key(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Distinct chat IDs linked from one entry. IDs are case-sensitive.
 fn chat_ids(entry: &Value) -> BTreeSet<String> {
     entry
@@ -377,6 +498,7 @@ fn decode_entities(raw: &str) -> String {
 mod tests {
     use super::*;
     use sessionmunch_core::SanitizeConfig;
+    use std::io::Write as _;
 
     const CHAT: &str = "https://gemini.google.com/app/0123456789abcdef";
 
@@ -523,6 +645,114 @@ mod tests {
         let got: Vec<_> = events.iter().map(|e| e.content.as_str()).collect();
         assert_eq!(got, ["a cat", "q"]);
         assert_eq!(out.notes.len(), 3, "{:?}", out.notes);
+    }
+
+    fn live(turns: &[(&str, &str, &str, bool)]) -> HostedChatExport {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        for (id, prompt, seen, reply) in turns {
+            for (role, text) in [("user", *prompt), ("assistant", "live reply")] {
+                if role == "assistant" && !reply {
+                    continue;
+                }
+                let line = json!({"schema":crate::OBSERVED_TURN_SCHEMA,"provider":"gemini","surface":"web",
+                    "conversation_id":"0123456789abcdef","message_id":format!("r_{id:0>16}"),
+                    "role":role,"final":true,"text":text,"observed_at":seen});
+                writeln!(file, "{line}").unwrap();
+            }
+        }
+        let sanitizer = Sanitizer::new(&SanitizeConfig::default()).unwrap();
+        let out = crate::read_observed_visible_turns(
+            file.path(),
+            HostedChatProvider::Gemini,
+            "acct",
+            &sanitizer,
+        )
+        .unwrap();
+        assert!(out.losses.is_empty(), "{:?}", out.losses);
+        out
+    }
+
+    #[test]
+    fn an_exchange_captured_live_is_not_imported_twice() {
+        let mut out = run(&[
+            prompt("old", "2026-12-01T09:00:00Z", &[CHAT], Some("<p>o</p>")),
+            prompt(
+                "two\nlines",
+                "2026-12-01T10:00:00Z",
+                &[CHAT],
+                Some("<p>x</p>"),
+            ),
+            // Same words much later: a different exchange.
+            prompt(
+                "two lines",
+                "2026-12-05T10:00:00Z",
+                &[CHAT],
+                Some("<p>y</p>"),
+            ),
+        ]);
+        let seen = live(&[("a", "two lines ", "2026-12-01T10:00:40Z", true)]);
+        assert_eq!(
+            seen.chats[0].session_id, out.chats[0].session_id,
+            "one chat, one session"
+        );
+        drop_live_captured(&mut out, &seen).unwrap();
+        let got: Vec<_> = out.chats[0]
+            .transcript
+            .events
+            .iter()
+            .map(|e| e.content.as_str())
+            .collect();
+        assert_eq!(got, ["old", "o", "two lines", "y"]);
+        assert!(
+            out.notes
+                .iter()
+                .any(|n| n.starts_with("2 messages already captured")),
+            "{:?}",
+            out.notes
+        );
+    }
+
+    #[test]
+    fn unclear_live_matches_keep_both_copies() {
+        let again = |time| prompt("again", time, &[CHAT], Some("<p>x</p>"));
+        let export = || run(&[again("2026-12-01T10:00:00Z"), again("2026-12-01T10:01:00Z")]);
+        // One live exchange, two candidates; then two live exchanges, one candidate.
+        let mut out = export();
+        drop_live_captured(
+            &mut out,
+            &live(&[("a", "again", "2026-12-01T10:01:30Z", true)]),
+        )
+        .unwrap();
+        assert_eq!(out.chats[0].transcript.events.len(), 4);
+        assert!(
+            out.notes.iter().any(|n| n.starts_with("1 live exchanges")),
+            "{:?}",
+            out.notes
+        );
+        let mut out = run(&[again("2026-12-01T10:00:00Z")]);
+        drop_live_captured(
+            &mut out,
+            &live(&[
+                ("a", "again", "2026-12-01T10:00:30Z", true),
+                ("b", "again", "2026-12-01T10:01:30Z", true),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(out.chats[0].transcript.events.len(), 2);
+        // A live prompt whose reply was missed still gets the exported reply.
+        let mut out = run(&[again("2026-12-01T10:00:00Z")]);
+        drop_live_captured(
+            &mut out,
+            &live(&[("a", "again", "2026-12-01T10:00:30Z", false)]),
+        )
+        .unwrap();
+        let got: Vec<_> = out.chats[0]
+            .transcript
+            .events
+            .iter()
+            .map(|e| e.content.as_str())
+            .collect();
+        assert_eq!(got, ["x"]);
     }
 
     #[test]

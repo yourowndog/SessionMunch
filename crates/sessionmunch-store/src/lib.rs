@@ -2971,7 +2971,7 @@ mod tests {
         );
     }
 
-    /// P3 (docs/design-hindsight-borrowings.md): a typed edge (`fixes`) is
+    /// P3 (docs/history/design-hindsight-borrowings.md): a typed edge (`fixes`) is
     /// surfaced as the graph_via `edge` kind in explain. Ranking is untouched;
     /// only the explanation names why the neighbour was reached.
     #[tokio::test]
@@ -3035,7 +3035,7 @@ mod tests {
         );
     }
 
-    /// P2 (docs/design-hindsight-borrowings.md §3), ship scope for 2.2.0:
+    /// P2 (docs/history/design-hindsight-borrowings.md §3), ship scope for 2.2.0:
     /// evidence is substrate + explain surfacing ONLY. `hybrid_search_explained`
     /// reports `evidence_count`, but citing a page from two distinct sessions
     /// must not move the default (non-explained) path's ranking at all —
@@ -4523,7 +4523,7 @@ mod tests {
         );
     }
 
-    /// P4 (docs/design-hindsight-borrowings.md §5): `settled_first` is
+    /// P4 (docs/history/design-hindsight-borrowings.md §5): `settled_first` is
     /// opt-in and additive. `false` (the default) leaves `settled` empty
     /// and every other field of the snapshot untouched; `true` populates
     /// it with the project's `rule`/`decision` pages, ordered by evidence

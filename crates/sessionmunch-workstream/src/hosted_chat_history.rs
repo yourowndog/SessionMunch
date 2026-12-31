@@ -1,5 +1,6 @@
 //! Read explicit user-supplied hosted-chat JSON exports. No credentials,
 //! private endpoints, hidden reasoning, or browser cache access.
+use crate::capture_host::{conversation_id_for_provider, message_id_for_provider};
 use crate::{ExportedTranscript, gemini_takeout};
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
@@ -412,9 +413,6 @@ pub fn read_observed_visible_turns(
     account: &str,
     sanitizer: &Sanitizer,
 ) -> Result<HostedChatExport> {
-    if provider == HostedChatProvider::Gemini {
-        bail!("observed turns are not supported for Gemini yet; use --format export");
-    }
     validate_account(account)?;
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let meta = file.metadata()?;
@@ -460,7 +458,7 @@ pub fn read_observed_visible_turns(
             HostedChatProvider::Claude => {
                 matches!(turn.provider.as_str(), "claude" | "claude-chat")
             }
-            HostedChatProvider::Gemini => false,
+            HostedChatProvider::Gemini => turn.provider == "gemini",
         };
         if !provider_matches {
             out.losses.push(format!(
@@ -468,12 +466,14 @@ pub fn read_observed_visible_turns(
             ));
             continue;
         }
-        let Some(native_id) = Uuid::parse_str(&turn.conversation_id)
-            .ok()
-            .map(|id| id.to_string())
-        else {
+        let wire = match provider {
+            HostedChatProvider::ChatGpt => "chatgpt",
+            HostedChatProvider::Claude => "claude",
+            HostedChatProvider::Gemini => "gemini",
+        };
+        let Some(native_id) = conversation_id_for_provider(wire, &turn.conversation_id) else {
             out.losses
-                .push(format!("line {line_no}: missing valid conversation UUID"));
+                .push(format!("line {line_no}: missing valid conversation ID"));
             continue;
         };
         let role = match turn.role.as_str() {
@@ -491,11 +491,14 @@ pub fn read_observed_visible_turns(
         let Some(message_id) = turn
             .message_id
             .as_deref()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .map(|id| id.to_string())
+            .and_then(|id| message_id_for_provider(wire, id))
         else {
             no_message_id += 1;
             continue;
+        };
+        let message_id = match provider {
+            HostedChatProvider::Gemini => format!("gemini-turn:{native_id}:{message_id}:{role}"),
+            _ => message_id,
         };
         let content = canonical_visible_text(sanitizer, &turn.text);
         if content.trim().is_empty() {
@@ -563,7 +566,7 @@ pub fn read_observed_visible_turns(
     }
     if no_message_id > 0 {
         out.notes.push(format!(
-            "{no_message_id} turns without a native message UUID excluded (identity gap, not imported)"
+            "{no_message_id} turns without a native message ID excluded (identity gap, not imported)"
         ));
     }
     if duplicate > 0 {
@@ -870,7 +873,7 @@ mod tests {
         assert!(
             out.notes
                 .iter()
-                .any(|n| n.contains("1 turns without a native message UUID"))
+                .any(|n| n.contains("1 turns without a native message ID"))
         );
         let all = format!("{:?}{:?}", out.losses, out.notes);
         assert!(!all.contains("secretcanary") && !all.contains("partial"));

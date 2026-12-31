@@ -76,6 +76,11 @@ text. What to expect:
   than one chat, Gemini Live, feedback, generated media and attachments.
 - **Prompts without a reply.** Some entries carry no reply text; the prompt is
   still imported and the number is reported.
+- **Chats also captured live.** Pass each live capture file with
+  `--skip-observed observed-gemini.ndjson` so an exchange stored by the browser
+  collector is not stored again. The two sources share no message ID, so an
+  exchange is skipped only when chat, prompt text and time match one-to-one.
+  Unclear matches keep both copies and are counted.
 - **English only.** Google translates activity titles. With another account
   language the import stops with an error instead of guessing.
 
@@ -107,6 +112,9 @@ sessionmunch import chats --format observed --provider claude --account personal
   without a native message UUID are excluded and counted, never given a
   guessed identity from title, URL, time or text. Equal text under distinct
   message UUIDs stays distinct.
+- Gemini uses its own IDs: the chat ID from the URL and the exchange ID
+  `r_<16 hex>` as `message_id`. A prompt and its reply share the exchange ID,
+  so the event ID also contains the role.
 - Unknown fields are rejected, so raw page markup, tool payloads, hidden
   reasoning or credentials cannot pass through this boundary. Errors report
   line numbers only.

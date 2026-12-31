@@ -314,7 +314,7 @@ separately gated Claude Code assistant/Stop excerpt remains capped at 2 KB.
 | `page_embeddings` | Optional vector rows for latest pages, with `(provider, model, dim)` denormalised so hybrid search can ignore stale vectors after an embedding config change and report missing-embedding diagnostics. |
 | `page_feedback` | Append-only `memory_feedback` signals (`helpful` / `not_helpful` / `stale` / `wrong`) keyed by page *version*, with an optional sanitized reason and `salience_after`. Source of truth for the derived `pages.salience`; the lint pass reads unresolved stale/wrong rows joined against `is_latest = 1`, so a rewrite retires the finding. |
 | `page_access` | One row per latest page and qualified operator identity. Supplies the optional access-breadth retention term without changing the existing shared access counter. |
-| `page_evidence` | V63 append-only record of what produced or reaffirmed each page version — consolidation cites the `session` it ran on, written in the page-upsert transaction and cascaded on purge. Surfaced as `evidence_count` in `memory_query(explain=true)` and used to order the opt-in `settled_first` briefing. Ranking-inert: the confidence→authority factor is deferred behind the eval harness (`docs/design-hindsight-borrowings.md` P2). |
+| `page_evidence` | V63 append-only record of what produced or reaffirmed each page version — consolidation cites the `session` it ran on, written in the page-upsert transaction and cascaded on purge. Surfaced as `evidence_count` in `memory_query(explain=true)` and used to order the opt-in `settled_first` briefing. Ranking-inert: the confidence→authority factor is deferred behind the eval harness (`docs/history/design-hindsight-borrowings.md` P2). |
 | `client_activity` | Server-wide MCP tool-call counters split into reads/writes and bucketed by UTC day. The MCP request choke point flushes buffered calls on a one-minute background interval; failed batches retry from bounded memory. Each day stores at most 128 sanitized client labels plus `other`, so an untrusted `clientInfo.name` cannot create traffic-proportional rows. |
 | `auto_improve_proposals` | Staged learning and maintenance edits with immutable target snapshots and append-only decision events. Pending-target uniqueness is scoped by the qualified staging identity; unattributed proposals retain the historical shared bucket. |
 | `entities`, `entity_page_links` | V38 noun index derived from canonical frontmatter. Names are normalized and unique per project; links target immutable page versions while retrieval filters to the latest version. Scope-pairing triggers prevent cross-project links. Powers the fourth RRF retrieval stream. |
@@ -804,24 +804,24 @@ under the distinct `provider="openai-compat"` identity.
   navigation, diff/history views, graph exploration — is open. See
   [`docs/frontend-api.md`](frontend-api.md#10-known-gaps-and-deliberate-non-goals).
 * **Real LongMemEval-S harness.** The recall-eval framework exists
-  ([`crates/sessionmunch-consolidate/tests/recall_eval.rs`](../crates/sessionmunch-consolidate/tests/recall_eval.rs));
+  ([`crates/sessionmunch-consolidate/tests/recall_eval.rs`](../crates/sessionmunch-consolidate/tests/suite/recall_eval.rs));
   porting LongMemEval-S itself requires the dataset.
 
 ## Reading order
 
 * This file - operational summary, you are here.
 * [`docs/design-decisions.md`](design-decisions.md) - the full v1 spec.
-* [`docs/research-karpathy-llm-wiki.md`](research-karpathy-llm-wiki.md)
+* [`docs/history/research-karpathy-llm-wiki.md`](history/research-karpathy-llm-wiki.md)
  - what "Karpathy-faithful" means.
-* [`docs/research-agentmemory.md`](research-agentmemory.md),
-  [`research-basic-memory.md`](research-basic-memory.md),
-  [`research-cognee.md`](research-cognee.md),
-  [`research-ecc.md`](research-ecc.md),
-  [`research-codebase-memory-mcp.md`](research-codebase-memory-mcp.md) -
+* [`docs/history/research-agentmemory.md`](history/research-agentmemory.md),
+  [`research-basic-memory.md`](history/research-basic-memory.md),
+  [`research-cognee.md`](history/research-cognee.md),
+  [`research-ecc.md`](history/research-ecc.md),
+  [`research-codebase-memory-mcp.md`](history/research-codebase-memory-mcp.md) -
   prior art studied.
 * [`docs/auto-improvement-loop.md`](auto-improvement-loop.md) -
   Hermes Agent-inspired learning-loop research and safety boundaries.
-* [`docs/issues-*.md`](.) - concrete failure modes we've designed to
+* [`docs/history/issues-*.md`](.) - concrete failure modes we've designed to
   avoid.
 * [`CLAUDE.md`](../CLAUDE.md) - per-session operating rules pinned
   into Claude Code conversations.

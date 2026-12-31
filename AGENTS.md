@@ -359,7 +359,7 @@ no tiers.
 ## Cross-cutting invariants (do not violate)
 
 These are carved into the architecture; each traces to a documented
-prior-art bug (see `docs/ARCHITECTURE.md` and `docs/issues-*.md`):
+prior-art bug (see `docs/ARCHITECTURE.md` and `docs/history/issues-*.md`):
 
 1. **One config-read path.** `Config::load()` runs once at startup; never
    call `std::env::var` outside it. Host facts the CLI needs (harness config

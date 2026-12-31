@@ -62,7 +62,7 @@ Search returns whole pages unless you ask for passages.
 
 - Keep the default `unit: "page"` when the whole page is the unit of meaning: rules, decisions, procedures, and short notes you will read end to end.
 - Use `unit: "passage"` when the answer is one span inside a long page — a single procedure step, one gotcha, an exact error string — so the hit carries that span and its offsets instead of a page-wide snippet.
-- Passage search fuses FTS5 with the dense passage stream when an embedder is configured and degrades to lexical-only search when none is. It reads the current project or explicit `scopes`; `global: true`, `as_of`, and `include_expired` do not apply.
+- Passage search fuses FTS5 with the dense passage stream when an embedder is configured and degrades to lexical-only search when none is. It reads the current project, explicit `scopes`, or every project with `global: true`. `as_of` and `include_expired` are page-mode only and are rejected.
 - `parent_expansion` decides how much context each passage hit carries: `none` (default) the passage alone, `section` its parent heading path and section id, `document` also the page's workspace, project, path, and title. Prefer `document` over a follow-up full-page read when you only need to know where the span came from.
 - `content_budget` caps the characters returned in each passage's `text` (default 8192; `0` disables the cap). Lower it when a wide search would otherwise flood the context window.
 

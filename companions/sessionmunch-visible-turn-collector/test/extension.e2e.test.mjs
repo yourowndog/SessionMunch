@@ -56,6 +56,9 @@ async function setupExtServer(env, { enrollFlags = [] } = {}) {
     if (req.url.startsWith("/chat/")) {
       res.setHeader("content-type", "text/html; charset=utf-8");
       res.end(readFileSync(join(HERE, "fixtures", "claude-shape.html")));
+    } else if (req.url.startsWith("/app/")) {
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(readFileSync(join(HERE, "fixtures", "gemini-shape.html")));
     } else {
       res.statusCode = 404;
       res.end();
@@ -68,7 +71,7 @@ async function setupExtServer(env, { enrollFlags = [] } = {}) {
   cpSync(join(ROOT, "extension"), ext, { recursive: true });
   for (const f of ["collector.js", "transport.js", "profiles.js"]) cpSync(join(ROOT, f), join(ext, f));
   const manifest = JSON.parse(readFileSync(join(ext, "manifest.json"), "utf8"));
-  manifest.content_scripts[0].matches.push("http://127.0.0.1/chat/*");
+  manifest.content_scripts[0].matches.push("http://127.0.0.1/chat/*", "http://127.0.0.1/app/*");
   writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest));
 
   const wrapper = join(root, "host.sh");
@@ -252,3 +255,37 @@ test("extension -> native host: canonical transcript-row turns are acknowledged 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const layout of ["angular", "react"]) {
+  test(`gemini (${layout}): a live exchange reaches the canonical lane and imports as one chat`, { skip: !(BIN && CHROMIUM) }, async () => {
+    const env = cleanEnv();
+    const CHAT = "0123456789abcdef";
+    const { root, port, server, browser } = await setupExtServer(env, {
+      enrollFlags: [["--provider", "gemini", "--conversation", CHAT]],
+    });
+    try {
+      const page = await openPage(browser, `http://127.0.0.1:${port}/app/${CHAT}?layout=${layout}`);
+      const inMainWorld = (code) => page.evaluate(`(() => { const s = document.createElement("script");
+        s.textContent = ${JSON.stringify(code)}; document.documentElement.appendChild(s); s.remove(); return true; })()`);
+      await inMainWorld(`exchange("00000000000000aa", "old question", "old answer")`);
+      await new Promise((r) => setTimeout(r, 1200));
+      await inMainWorld(`setStop(true); window.live = exchange("00000000000000bb", "fresh question", "par", true)`);
+      await new Promise((r) => setTimeout(r, 500));
+      await inMainWorld(`setAnswer(live, "fresh answer"); settle(live)`);
+      const lane = join(env.SESSIONMUNCH_DATA_DIR, "capture-host", "canonical", "observed-gemini.ndjson");
+      const read = () => (existsSync(lane) ? readFileSync(lane, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+      for (const until = Date.now() + 15000; read().length < 2 && Date.now() < until;) await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(read().map((r) => [r.role, r.message_id, r.text]), [
+        ["user", "r_00000000000000bb", "fresh question"], ["assistant", "r_00000000000000bb", "fresh answer"],
+      ]);
+      const out = spawnSync(BIN, ["import", "chats", "--provider", "gemini", "--format", "observed", "--account", "test",
+        "--workspace", "w", "--project", "p", "--dry-run", "--json", lane], { env, encoding: "utf8" });
+      const [report] = JSON.parse(out.stdout).harnesses;
+      assert.deepEqual([report.harness, report.sessions_found, report.events_queued, report.losses], ["gemini-chat", 1, 2, []]);
+    } finally {
+      await browser.close();
+      server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

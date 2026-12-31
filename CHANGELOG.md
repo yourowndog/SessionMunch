@@ -11,18 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added `import chats --provider gemini`, which imports Gemini chats from a Google Takeout `MyActivity.json` as searchable `gemini-chat` history. Update the hub before importing from an updated client. (#61)
 - Added reranker comparison, question sampling and saved candidates to the retrieval benchmark, with measured results for the local `jev` scorer and hosted JEV. (#63)
+- Live browser capture now stores Gemini chats in the importable lane, identified by Gemini's own chat and exchange IDs, on both of Gemini's page layouts and in Gem chats. Only exchanges seen while they stream are stored this way. The extension's toolbar icon shows `!` when an enrolled Gemini chat no longer has recognizable messages or IDs. (#64)
+- Added `import chats --skip-observed`, which leaves out exchanges of a Gemini Takeout export that were already captured live. (#64)
+
+### Changed
+
+- `capture-host enroll --provider gemini` no longer requires `--provisional`. The browser extension now loads on all of gemini.google.com, and still reads only enrolled chats. (#64)
 
 ### Fixed
 
+- Fixed the order of `memory_query` results when `scopes` names several projects. Each project's best match used to tie for first place however weak it was; results are now ranked together. (#66)
 - Fixed `install-hooks` failing with "could not locate hooks directory" after `install.sh` or any other install that copied only the binary. The hook scripts are now compiled into it. (#62)
 - Fixed redaction running after excerpts were shortened, which stored long private keys and the start of some passwords in the clear. (#62)
 - Redacted passwords in quoted key/value pairs, `PASSWORD=` assignments and `curl`/`mysql` flags, plus npm, PyPI, GitLab, Docker, Hugging Face and SendGrid tokens. Redaction now keeps the key name. (#62)
 - Stopped a session that was never given a task from replacing a handoff that was already waiting. (#62)
 - Corrected the privacy docs: the first start downloads the local embedding model from Hugging Face unless `embedding_provider = "none"`. (#62)
 - Fixed redundant event queuing and artifact uploads when replaying an unchanged file snapshot after a successful import. (#60)
+- Corrected the install and upgrade guides, which described AUR and Docker Hub packages that are not published. (#65)
+- Fixed `memory_query` ignoring `include_expired` and `as_of` in passage mode; both are now rejected with a message naming the right option. Mistakes in the caller's arguments are reported as invalid parameters instead of server faults. (#65)
 - Fixed a crash in passage splitting that could stop all writes until the server restarted, when a long section contained characters such as `…`. Long passages now overlap by about 48 words instead of repeating most of the previous passage. (#63)
 - Fixed the `--embeddings local` mode of the retrieval benchmark after the local model change, and a hang when the test server logged heavily. (#63)
-- Fixed the order of `memory_query` results when `scopes` names several projects. Each project's best match used to tie for first place however weak it was; results are now ranked together. (#66)
 
 ## [0.2.1] - 2026-12-27
 

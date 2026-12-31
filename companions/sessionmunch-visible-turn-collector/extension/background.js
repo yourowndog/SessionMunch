@@ -6,6 +6,11 @@ const HOST = "com.sessionmunch.capture_host";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GEMINI_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 let stopped = null;
+let pageShape = "ok";
+const SHAPES = {
+  no_turns: "SessionMunch: no messages recognized in this enrolled chat; capture is not working here",
+  no_ids: "SessionMunch: this chat's messages have no usable IDs; capture is not working here",
+};
 const verifiedConversations = new Map(); // `${provider}:${id}` -> { enrolled, provisional }
 const transport = createTransport({
   connect: () => chrome.runtime.connectNative(HOST),
@@ -26,7 +31,7 @@ function convKey(provider, conversationId) {
   return `${provider}:${conversationId.toLowerCase()}`;
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!message || typeof message !== "object") return false;
   if (message.type === "check_enrollment") {
     const key = convKey(message.provider, message.conversationId);
@@ -71,8 +76,18 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     reply({ stopped, stats: transport.stats() });
     return false;
   }
+  if (message.type === "page_shape") {
+    const title = Object.hasOwn(SHAPES, message.shape) ? SHAPES[message.shape] : "";
+    pageShape = title ? message.shape : "ok";
+    const tabId = sender.tab?.id;
+    if (tabId !== undefined) {
+      chrome.action.setBadgeText({ tabId, text: title ? "!" : "" });
+      chrome.action.setTitle({ tabId, title });
+    }
+    return false;
+  }
   if (message.type === "status") {
-    reply({ stopped, stats: transport.stats() });
+    reply({ stopped, page_shape: pageShape, stats: transport.stats() });
   }
   return false;
 });
