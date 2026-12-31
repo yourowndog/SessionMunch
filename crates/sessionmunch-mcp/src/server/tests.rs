@@ -2361,6 +2361,44 @@ async fn memory_query_passage_unit_returns_passage_hits() {
     assert!(hit.get("text").is_some(), "hit missing passage text");
 }
 
+/// A wrong argument combination is the caller's mistake, and the message must
+/// name an argument that exists.
+#[tokio::test]
+async fn memory_query_rejects_unusable_arguments_as_invalid_params() {
+    let (_tmp, _store, server, _ws, _pj) = setup_server().await;
+    for (args, names) in [
+        (
+            serde_json::json!({"unit": "passage", "include_expired": true}),
+            "unit=page",
+        ),
+        (
+            serde_json::json!({"unit": "passage", "as_of": "2026-06-01T00:00:00Z"}),
+            "unit=page",
+        ),
+        (
+            serde_json::json!({"global": true, "since": "2026-06-01T00:00:00Z"}),
+            "unit=passage",
+        ),
+        (
+            serde_json::json!({"global": true, "project": "p"}),
+            "workspace/project/scopes",
+        ),
+        (serde_json::json!({"as_of": "yesterday"}), "ISO-8601"),
+    ] {
+        let mut query = args.clone();
+        query["query"] = "karpathy".into();
+        let err = server
+            .memory_query(
+                Parameters(serde_json::from_value(query).unwrap()),
+                OptionalParts(test_parts_default()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{args}");
+        assert!(err.message.contains(names), "{args}: {}", err.message);
+    }
+}
+
 /// G1: `parent_expansion: "document"` on a passage-mode query attaches
 /// the owning page's workspace/project/path/title as parent context.
 #[tokio::test]
@@ -8237,7 +8275,7 @@ async fn memory_query_global_passage_rejects_explicit_scope_and_as_of() {
         };
         assert!(
             if label == "as_of" {
-                err.contains("as_of cannot be combined")
+                err.contains("as_of requires unit=page")
             } else {
                 err.contains("global cannot be combined")
             },
