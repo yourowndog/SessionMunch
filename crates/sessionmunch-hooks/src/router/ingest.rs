@@ -14,7 +14,7 @@ pub(super) async fn handle_hook(
     // `Value` before it becomes a `HookEnvelope`, so the field can never reach
     // `body_excerpt`, tracing, or the store — regardless of client version.
     crate::assistant_capture::strip_assistant_message_raw(&mut body);
-    let mut env = HookEnvelope::from_query_and_body(query, body);
+    let mut env = HookEnvelope::from_request(query, body, &state.sanitizer);
     // Consume the opt-in `_sessionmunch_assistant` marker and, when both opt-ins are
     // on for a supported Stop, populate the Stop body with the sanitized excerpt.
     // Any gate failure leaves an empty Stop with the same 202 "queued" response.
@@ -203,7 +203,7 @@ pub(super) async fn handle_hook_batch(
         // per item before the envelope is built (#196).
         crate::assistant_capture::strip_assistant_message_raw(&mut item.body);
         let query = parse_hook_query(&item.url);
-        let mut env = HookEnvelope::from_query_and_body(query, item.body);
+        let mut env = HookEnvelope::from_request(query, item.body, &state.sanitizer);
         crate::assistant_capture::apply_assistant_backstop(
             &mut env,
             state.capture_assistant_enabled,

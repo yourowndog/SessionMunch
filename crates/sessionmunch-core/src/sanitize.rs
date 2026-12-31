@@ -33,6 +33,7 @@
 //! positives. Operators who care about that level of paranoia should
 //! add a custom pattern via `extra_patterns`.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use regex::Regex;
@@ -48,6 +49,9 @@ pub const OBSERVATION_BODY_MAX_BYTES: usize = 16 * 1024;
 /// Compile-time list of redaction patterns. Order is intentional:
 /// more-specific patterns first. False positives are acceptable —
 /// better to redact a stray hash than to leak a credential.
+///
+/// A pattern may name a `keep` group for the non-secret prefix (the key, the
+/// command). It survives redaction, so the record still says what was hidden.
 const BUILTIN_PATTERNS: &[(&str, &str)] = &[
     // Bearer-style tokens.
     (r#"(?i)bearer\s+[A-Za-z0-9._\-+/=]{16,}"#, "bearer_token"),
@@ -111,6 +115,16 @@ const BUILTIN_PATTERNS: &[(&str, &str)] = &[
     // Slack tokens (bot/user/admin/app-level/refresh).
     (r"xox[abprs]-[A-Za-z0-9\-]{10,}", "slack_token"),
     (r"xapp-[A-Za-z0-9\-]{10,}", "slack_token"),
+    // Package-registry, forge and mail-provider tokens with a published prefix.
+    (r"\bnpm_[A-Za-z0-9]{30,}", "npm_token"),
+    (r"\bpypi-[A-Za-z0-9_\-]{50,}", "pypi_token"),
+    (r"\bglpat-[A-Za-z0-9_\-]{20,}", "gitlab_token"),
+    (r"\bdckr_pat_[A-Za-z0-9_\-]{20,}", "docker_token"),
+    (r"\bhf_[A-Za-z0-9]{30,}", "huggingface_token"),
+    (
+        r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{30,}",
+        "sendgrid_key",
+    ),
     // JWTs (three base64url segments separated by dots).
     (
         r"eyJ[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}",
@@ -119,6 +133,13 @@ const BUILTIN_PATTERNS: &[(&str, &str)] = &[
     // PEM private key blocks — multi-line, lazy match.
     (
         r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+        "private_key",
+    ),
+    // A key whose END line never arrived, because a harness or `head` cut the
+    // output short. Consumes only what can belong to the block: base64, the
+    // legacy `Proc-Type:` headers, and JSON-escaped newlines.
+    (
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[A-Za-z0-9+/=:,\-\\\s]*",
         "private_key",
     ),
     // URL-embedded credentials: scheme://user:pass@host.
@@ -160,6 +181,33 @@ const BUILTIN_PATTERNS: &[(&str, &str)] = &[
     (
         r#"(?i)\b[A-Z][A-Z0-9_]*_(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|PRIVATE_KEY)\s*[=:]\s*\S+"#,
         "env_secret",
+    ),
+    // Quoted key/value pairs: JSON, YAML, Python and JS literals. The optional
+    // backslashes cover JSON that was itself embedded in a JSON string, which
+    // is how tool output usually arrives. A value opening with `[` is an
+    // earlier redaction.
+    (
+        r#"(?i)(?P<keep>"[\w-]*(?:password|passwd|secret|api_?key|access_?key|private_?key|(?:access|auth|refresh|session|bearer)_?token)\\*"\s*:\s*\\*")[^"\\\[][^"\\]*"#,
+        "quoted_secret",
+    ),
+    (
+        r"(?i)(?P<keep>'[\w-]*(?:password|passwd|secret|api_?key|access_?key|private_?key|(?:access|auth|refresh|session|bearer)_?token)'\s*:\s*')[^'\[][^']*",
+        "quoted_secret",
+    ),
+    // `PGPASSWORD=x`, `--password=x`, `?password=x`. No spaces around `=`, so
+    // source code such as `let password = prompt()` survives.
+    (
+        r#"(?i)(?P<keep>\b\w*(?:password|passwd|mysql_pwd)=["']?)[^\s"'&$(<{\[=\\][^\s"'&\\]*"#,
+        "password",
+    ),
+    // Passwords given as command-line flags.
+    (
+        r#"(?P<keep>\bcurl\b[^\n]*?\s(?:-u|--user)[ =]?["']?[^\s:"']+:)[^\s"'\[\\][^\s"'\\]*"#,
+        "password",
+    ),
+    (
+        r#"(?P<keep>\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]*?\s-p)[^\s"'\[\\][^\s"'\\]*"#,
+        "password",
     ),
     // Filesystem paths that commonly contain credentials.
     (r"(?:/[^/\s]+)*/\.ssh(?:/[^\s]+)?", "credential_path"),
@@ -245,20 +293,47 @@ impl Sanitizer {
     pub fn scrub(&self, input: &str) -> String {
         let mut out = input.to_string();
         for (re, label) in &self.inner.patterns {
-            out = re
-                .replace_all(&out, |caps: &regex::Captures<'_>| {
-                    let m = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
-                    if self.inner.allowlist.iter().any(|a| m.contains(a)) {
-                        m.to_string()
-                    } else {
-                        debug!(pattern = re.as_str(), "sanitize: redacted match");
-                        format!("[REDACTED:{label}]")
-                    }
-                })
-                .into_owned();
+            let replaced = re.replace_all(&out, |caps: &regex::Captures<'_>| {
+                let matched = &caps[0];
+                if self.inner.allowlist.iter().any(|a| matched.contains(a)) {
+                    return matched.to_string();
+                }
+                debug!(pattern = re.as_str(), "sanitize: redacted match");
+                let keep = caps.name("keep").map_or("", |prefix| prefix.as_str());
+                format!("{keep}[REDACTED:{label}]")
+            });
+            // Most patterns miss, and a miss borrows: only copy on a hit.
+            if let Cow::Owned(redacted) = replaced {
+                out = redacted;
+            }
         }
         out
     }
+
+    /// Redact the leading part of `input`, enough for any excerpt or title.
+    #[must_use]
+    pub fn scrub_lead(&self, input: &str) -> String {
+        self.scrub(scan_window(input))
+    }
+
+    /// Redact, then shorten to `max` bytes.
+    ///
+    /// The order is the point: cutting first can remove the half of a secret
+    /// that its pattern needs (a private key's END line, the tail of a
+    /// password), leaving the other half in the clear.
+    #[must_use]
+    pub fn excerpt(&self, input: &str, max: usize) -> String {
+        truncate_utf8_bytes(&self.scrub_lead(input), max)
+    }
+}
+
+/// Leading slice of `input` worth scanning for an excerpt.
+///
+/// Tool output can run to megabytes while an excerpt keeps at most 16 KiB, so
+/// scanning all of it would be wasted work on the hook path.
+fn scan_window(input: &str) -> &str {
+    const SCAN_MAX_BYTES: usize = 4 * OBSERVATION_BODY_MAX_BYTES;
+    &input[..input.floor_char_boundary(SCAN_MAX_BYTES)]
 }
 
 impl Default for Sanitizer {
@@ -466,6 +541,13 @@ mod tests {
             // Colon-separated pairs that are not Telegram tokens.
             "timestamp 1234567:30 remaining",
             "map 127.0.0.1:8080 to the proxy",
+            // Password-shaped source code and flags that carry no secret.
+            "let password = prompt_password()?;",
+            "if password == expected { return Ok(()) }",
+            "PGPASSWORD=$DB_PASS psql",
+            "docker run -u 1000:1000 alpine",
+            "mysql -u root -p",
+            r#"{"max_tokens": 100, "next_page": "abc", "password": ""}"#,
         ] {
             assert_eq!(
                 s.scrub(text),
@@ -473,6 +555,66 @@ mod tests {
                 "ordinary text must survive the strip verbatim: {text}"
             );
         }
+    }
+
+    /// Fixtures are assembled from pieces so that secret scanners do not flag
+    /// this file.
+    #[test]
+    fn scrubs_secrets_seen_in_real_tool_output() {
+        let tail = "FAKEfake".repeat(8);
+        for (text, secret) in [
+            (format!("npm_{}", &tail[..36]), &tail[..36]),
+            (format!("pypi-{tail}"), tail.as_str()),
+            (format!("glpat-{}", &tail[..20]), &tail[..20]),
+            (format!("dckr_pat_{}", &tail[..27]), &tail[..27]),
+            (format!("hf_{}", &tail[..34]), &tail[..34]),
+            (format!("SG.{}.{}", &tail[..22], &tail[..43]), &tail[..22]),
+            (r#"{"password": "Fake-pw!1"}"#.into(), "Fake-pw"),
+            (
+                r#"{"stdout":"{\"db_password\":\"Fake-pw!1\"}"}"#.into(),
+                "Fake-pw",
+            ),
+            (r#"{"clientSecret":"it's-fake"}"#.into(), "it's-fake"),
+            ("{'api_key': 'Fake-pw!1'}".into(), "Fake-pw"),
+            ("PGPASSWORD=Fake-pw psql -h db".into(), "Fake-pw"),
+            ("tool --password=Fake-pw --verbose".into(), "Fake-pw"),
+            (
+                format!("curl -s -u {}:Fake-pw https://example.com", "admin"),
+                "Fake-pw",
+            ),
+            ("mysql -u root -pFake-pw shop".into(), "Fake-pw"),
+        ] {
+            let out = s().scrub(&text);
+            assert!(out.contains("[REDACTED:"), "not redacted: {text}");
+            assert!(!out.contains(secret), "leaked: {out}");
+            assert_eq!(s().scrub(&out), out, "scrubbing twice changed: {text}");
+        }
+    }
+
+    #[test]
+    fn redaction_keeps_what_the_secret_was_for() {
+        assert_eq!(
+            s().scrub("PGPASSWORD=Fake-pw psql -h db"),
+            "PGPASSWORD=[REDACTED:password] psql -h db"
+        );
+        assert_eq!(
+            s().scrub(r#"{"user":"root","password":"Fake-pw"}"#),
+            r#"{"user":"root","password":"[REDACTED:quoted_secret]"}"#
+        );
+    }
+
+    #[test]
+    fn excerpt_redacts_before_cutting() {
+        let body = "RkFLRQ".repeat(700);
+        let kind = "RSA PRIVATE KEY";
+        let pem = format!("-----BEGIN {kind}-----\n{body}\n-----END {kind}-----\nafter");
+        let out = s().excerpt(&pem, 2_000);
+        assert_eq!(out, "[REDACTED:private_key]\nafter");
+
+        let cut = s().excerpt(&pem[..1_000], 2_000);
+        assert_eq!(cut, "[REDACTED:private_key]");
+
+        assert!(s().excerpt(&"é".repeat(1 << 20), 2_000).len() <= 2_000);
     }
 
     /// A real key is still caught at its published length, and inside

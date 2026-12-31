@@ -30,6 +30,7 @@ pub mod forget_sweep;
 pub mod generate_auth_token;
 pub mod handoffs;
 pub mod hook;
+pub(crate) mod hook_bundle;
 pub mod hook_capture;
 pub mod hook_drain_process;
 pub(crate) mod hook_ephemeral;

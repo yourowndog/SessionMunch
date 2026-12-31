@@ -26,6 +26,8 @@ COPY evals ./evals
 # `docs/logo*.png` are include_bytes!'d by sessionmunch-web's static
 # routes at compile time, so they must be in the build context.
 COPY docs ./docs
+# The hook scripts are compiled into the binary by sessionmunch-cli's build.rs.
+COPY hooks ./hooks
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/work/target \
     cargo build --locked --release -p sessionmunch-cli \
@@ -42,7 +44,7 @@ RUN apt-get update \
 # Lifecycle-hook scripts bundled into the image so docker-only users
 # can `sessionmunch setup-agent` without needing a repo checkout. The
 # scripts live on a path scanned by `install_hooks::resolve_hooks_dir`
-# (and by `setup_agent::resolve_source`).
+# (and by `setup-agent`).
 COPY hooks /usr/local/share/sessionmunch/hooks
 ENV SESSIONMUNCH_DATA_DIR=/data
 # Allow Docker Desktop's host alias by default so the macOS wrapper's

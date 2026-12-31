@@ -3425,18 +3425,16 @@ fn stage_hook_scripts_in(source_dir: &Path, agent_label: &str, data_dir: &Path) 
 
     if !same_path {
         copy_support_hook_scripts(source_dir, &dest_root)?;
-
-        // Stage the shared `_lib.sh` helper alongside the event scripts so
-        // they can `. "$(dirname "$0")/_lib.sh"` without depending on the
-        // user's PATH or repo layout. The helper lives ONCE in
-        // `hooks/_lib.sh` (one parent up from the agent-specific dir) —
-        // staging it here is what keeps every agent's runtime view
-        // consistent with the source of truth.
-        if let Some(shared) = source_dir.parent().map(|p| p.join("_lib.sh"))
-            && shared.is_file()
-        {
-            copy_hook_file(&shared, &dest_root)?;
-        }
+    }
+    // Stage the shared `_lib.sh` helper alongside the event scripts so they
+    // can `. "$(dirname "$0")/_lib.sh"` without depending on the user's PATH
+    // or repo layout. The helper lives ONCE in `hooks/_lib.sh`, one parent up
+    // from the agent directory, so it is copied down even when the scripts
+    // themselves are already in place.
+    if let Some(shared) = source_dir.parent().map(|p| p.join("_lib.sh"))
+        && shared.is_file()
+    {
+        copy_hook_file(&shared, &dest_root)?;
     }
 
     if count == 0 {
@@ -3540,6 +3538,16 @@ fn resolve_hooks_dir(
     let Some(sub) = agent.script_hook_subdir() else {
         anyhow::bail!("{agent:?} uses a generated integration, not a hook script directory")
     };
+    locate_hook_scripts(explicit, sub, data_dir)
+}
+
+/// Find the `<sub>` scripts: the directory the operator named, else a bundle
+/// installed with this binary, else the copy compiled into it.
+pub(crate) fn locate_hook_scripts(
+    explicit: Option<&Path>,
+    sub: &str,
+    data_dir: &Path,
+) -> Result<PathBuf> {
     if let Some(p) = explicit {
         let path = p.join(sub);
         if path.is_dir() {
@@ -3548,31 +3556,21 @@ fn resolve_hooks_dir(
         anyhow::bail!("hooks directory {} does not exist", path.display());
     }
 
-    // Probe candidates in order. The first dir that exists wins.
-    let candidates = hook_source_candidates(
-        sub,
-        repo_root_guess(),
-        exe_dir_guess(),
-        Some(data_dir.to_path_buf()),
-    );
-    for path in &candidates {
-        if !path.as_os_str().is_empty() && path.is_dir() {
-            return Ok(path.clone());
-        }
+    let installed = hook_source_candidates(sub, repo_root_guess(), exe_dir_guess())
+        .into_iter()
+        .find(|path| path.is_dir());
+    match installed {
+        Some(path) => Ok(path),
+        None => super::hook_bundle::unpack(sub, data_dir),
     }
-    anyhow::bail!(
-        "could not locate hooks directory. Tried: {candidates:?}. \
-         Pass --hooks-dir <directory containing {sub}/> to point at the bundle explicitly.",
-    );
 }
 
 fn hook_source_candidates(
     sub: &str,
     repo_root: Option<PathBuf>,
     exe_dir: Option<PathBuf>,
-    data_dir: Option<PathBuf>,
 ) -> Vec<PathBuf> {
-    let mut candidates = Vec::with_capacity(5);
+    let mut candidates = Vec::with_capacity(4);
     // Cargo-run from the repo.
     if let Some(root) = repo_root {
         candidates.push(root.join("hooks").join(sub));
@@ -3591,11 +3589,6 @@ fn hook_source_candidates(
     candidates.push(PathBuf::from(format!(
         "/usr/share/sessionmunch/hooks/{sub}"
     )));
-    // Local install honourable mention: the bundle a previous `--apply`, or
-    // docker `setup-agent`, staged under the data dir actually in use.
-    if let Some(dir) = data_dir {
-        candidates.push(dir.join("hooks").join(sub));
-    }
     candidates
 }
 
