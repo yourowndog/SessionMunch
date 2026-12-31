@@ -123,6 +123,14 @@ pub(crate) fn humanize_age_secs(seconds: i64) -> String {
     format!("{value} {unit}{} ago", if value == 1 { "" } else { "s" })
 }
 
+/// [`humanize_age_secs`] for a stored timestamp, measured from now.
+pub(crate) fn humanize_age(timestamp: &str) -> String {
+    timestamp.parse::<jiff::Timestamp>().map_or_else(
+        |_| "unknown activity".to_owned(),
+        |then| humanize_age_secs((jiff::Timestamp::now() - then).get_seconds()),
+    )
+}
+
 /// `SESSIONMUNCH_IGNORE_MARKER=1` skips rung 2 entirely.
 pub(crate) fn resolve_scope(
     config: &Config,

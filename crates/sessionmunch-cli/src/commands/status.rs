@@ -298,11 +298,14 @@ pub async fn run(config: &Config, args: StatusArgs) -> Result<()> {
                 * 100.0;
             println!(
                 "  storage:      {} on disk, {} reclaimable ({pct:.1}%)",
-                super::compact::human_bytes(report.storage.database_bytes),
-                super::compact::human_bytes(report.storage.reclaimable_bytes),
+                sessionmunch_core::text::human_bytes(report.storage.database_bytes),
+                sessionmunch_core::text::human_bytes(report.storage.reclaimable_bytes),
             );
             if let Some(free) = report.storage.data_dir_free_bytes {
-                println!("    filesystem free: {}", super::compact::human_bytes(free));
+                println!(
+                    "    filesystem free: {}",
+                    sessionmunch_core::text::human_bytes(free)
+                );
             }
             if pct >= RECLAIM_ADVICE_PCT
                 && report.storage.reclaimable_bytes >= RECLAIM_ADVICE_MIN_BYTES
@@ -338,7 +341,7 @@ pub async fn run(config: &Config, args: StatusArgs) -> Result<()> {
                 (Some(path), Some(bytes)) => println!(
                     "  wiki format:  {migrated}; pre-migration backup still on disk: \
                      {path} ({})",
-                    super::compact::human_bytes(bytes)
+                    sessionmunch_core::text::human_bytes(bytes)
                 ),
                 _ => println!("  wiki format:  {migrated}"),
             }

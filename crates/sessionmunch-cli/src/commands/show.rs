@@ -95,7 +95,9 @@ impl Candidate {
         match self.page_count {
             Some(count) => format!(
                 "{} | {count} page{} | {path}",
-                humanize_age(self.last_updated.as_deref()),
+                self.last_updated
+                    .as_deref()
+                    .map_or_else(|| "no pages yet".to_owned(), super::humanize_age),
                 if count == 1 { "" } else { "s" }
             ),
             None => format!("local only | {path}"),
@@ -619,16 +621,6 @@ fn install_context_files(host: &HostEnv, harness: RunHarnessChoice, path: &Path)
     )
 }
 
-fn humanize_age(timestamp: Option<&str>) -> String {
-    let Some(raw) = timestamp else {
-        return "no pages yet".to_owned();
-    };
-    let Ok(then) = raw.parse::<jiff::Timestamp>() else {
-        return "unknown activity".to_owned();
-    };
-    super::humanize_age_secs((jiff::Timestamp::now() - then).get_seconds())
-}
-
 pub(super) fn harness_name(harness: RunHarnessChoice) -> String {
     harness
         .to_possible_value()
@@ -986,7 +978,10 @@ mod tests {
 
     #[test]
     fn invalid_server_timestamp_is_not_echoed_to_the_terminal() {
-        assert_eq!(humanize_age(Some("\u{1b}[31m")), "unknown activity");
+        assert_eq!(
+            crate::commands::humanize_age("\u{1b}[31m"),
+            "unknown activity"
+        );
     }
 
     #[test]

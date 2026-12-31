@@ -205,7 +205,7 @@ fn choice_for(candidate: &Candidate, harness: Option<RunHarnessChoice>) -> Choic
         detail: format!(
             "{} | {} | harness <{}> | linked [{}]",
             scope_label(&candidate.link),
-            humanize_age(&candidate.summary.last_active_at),
+            super::humanize_age(&candidate.summary.last_active_at),
             harness
                 .map(harness_name)
                 .unwrap_or_else(|| "auto".to_owned()),
@@ -261,13 +261,6 @@ fn order_candidates(candidates: &mut [Candidate]) {
 
 fn timestamp(raw: &str) -> Option<jiff::Timestamp> {
     raw.parse().ok()
-}
-
-fn humanize_age(raw: &str) -> String {
-    let Some(then) = timestamp(raw) else {
-        return "unknown activity".to_owned();
-    };
-    super::humanize_age_secs((jiff::Timestamp::now() - then).get_seconds())
 }
 
 fn scope_label(link: &ProjectLink) -> String {

@@ -2158,17 +2158,21 @@ fn dot_embedding_bytes(query: &[f32], bytes: &[u8], dim: u32) -> StoreResult<f32
             )),
         ));
     }
-    let mut dot = 0.0_f64;
-    for (q, chunk) in query.iter().zip(bytes.as_chunks::<4>().0) {
-        if !q.is_finite() {
-            return Err(StoreError::Memory(
-                sessionmunch_core::MemoryError::MalformedRecord(
-                    "query vector contains a non-finite value".into(),
-                ),
-            ));
+    // Independent lanes let the compiler use vector instructions; one running
+    // sum would force the additions to happen in order.
+    const LANES: usize = 8;
+    let (query_lanes, query_rest) = query.as_chunks::<LANES>();
+    let (value_lanes, value_rest) = bytes.as_chunks::<4>().0.as_chunks::<LANES>();
+    let product = |q: f32, v: [u8; 4]| f64::from(q) * f64::from(f32::from_le_bytes(v));
+    let mut sums = [0.0_f64; LANES];
+    for (q, v) in query_lanes.iter().zip(value_lanes) {
+        for lane in 0..LANES {
+            sums[lane] += product(q[lane], v[lane]);
         }
-        dot += (*q as f64) * (f32::from_le_bytes(*chunk) as f64);
     }
+    let rest = query_rest.iter().zip(value_rest);
+    let dot = sums.iter().sum::<f64>() + rest.map(|(q, v)| product(*q, *v)).sum::<f64>();
+    // A non-finite component on either side always makes the sum non-finite.
     if !dot.is_finite() {
         return Err(StoreError::Memory(
             sessionmunch_core::MemoryError::MalformedRecord(

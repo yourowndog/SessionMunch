@@ -3470,7 +3470,7 @@ fn same_canonical_dir(a: &Path, b: &Path) -> bool {
 /// staging dir, preserving the executable bit on Unix. Centralised so
 /// the script bulk-copy and the `_lib.sh` companion follow the same
 /// rules without duplicating permission-handling.
-fn copy_hook_file(from: &Path, dest_root: &Path) -> Result<()> {
+pub(super) fn copy_hook_file(from: &Path, dest_root: &Path) -> Result<()> {
     let to = dest_root.join(from.file_name().context("bad source file name")?);
     fs::copy(from, &to)
         .with_context(|| format!("copying {} → {}", from.display(), to.display()))?;
@@ -3487,7 +3487,7 @@ fn copy_hook_file(from: &Path, dest_root: &Path) -> Result<()> {
 /// Copy the optional `lib/` support directory (currently PowerShell
 /// helpers for Windows hook parity) alongside the event scripts.
 /// No-op when the source bundle doesn't ship it.
-fn copy_support_hook_scripts(source_dir: &Path, dest_root: &Path) -> Result<()> {
+pub(super) fn copy_support_hook_scripts(source_dir: &Path, dest_root: &Path) -> Result<()> {
     let Some(source_hooks_root) = source_dir.parent() else {
         return Ok(());
     };
@@ -3523,7 +3523,7 @@ fn staged_command_dir(host: &HostEnv, staged: &Path, agent_label: &str) -> PathB
     }
 }
 
-fn is_hook_script_file(path: &Path) -> bool {
+pub(super) fn is_hook_script_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|s| s.to_str()),
         Some("sh" | "ps1")

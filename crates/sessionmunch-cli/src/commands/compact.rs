@@ -3,6 +3,8 @@
 use anyhow::{Result, bail};
 use serde::Serialize;
 
+use sessionmunch_core::text::human_bytes;
+
 use crate::cli::CompactArgs;
 use crate::config::Config;
 use crate::http_client::{ServerEndpoint, post_json};
@@ -60,34 +62,4 @@ pub async fn run(config: &Config, args: CompactArgs) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Render a byte count for humans. Binary units, one decimal above KiB.
-pub(crate) fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn human_bytes_scales_and_keeps_exact_byte_counts_exact() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(1023), "1023 B");
-        assert_eq!(human_bytes(1024), "1.0 KiB");
-        assert_eq!(human_bytes(1536), "1.5 KiB");
-        assert_eq!(human_bytes(1024 * 1024), "1.0 MiB");
-        assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GiB");
-    }
 }

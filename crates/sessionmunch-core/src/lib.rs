@@ -27,6 +27,7 @@ pub mod sections;
 pub mod session_events;
 pub use sections::{Passage, Section, count_tokens, parse_sections, split_passages};
 pub mod slots;
+pub mod text;
 pub mod user;
 mod workstream;
 

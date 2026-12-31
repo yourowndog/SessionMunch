@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
+use sessionmunch_core::text::truncate_chars;
 use sessionmunch_core::{AgentKind, NewWorkstreamEvent, WorkstreamEventKind};
 
 use crate::history_import::StoreStatus;
@@ -272,7 +273,7 @@ pub fn export_hermes_session(
                 source_record_id: Some(row.id.to_string()),
                 kind,
                 role: role.map(str::to_owned),
-                content: truncate_chars(&content, MAX_EVENT_CHARS),
+                content: truncate_chars(&content, MAX_EVENT_CHARS).to_owned(),
                 occurred_at: occurred_at.clone(),
                 metadata,
             });
@@ -393,13 +394,6 @@ fn tool_calls(raw: Option<&str>) -> Vec<ToolCallText> {
             }
         })
         .collect()
-}
-
-fn truncate_chars(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((cut, _)) => text[..cut].to_owned(),
-        None => text.to_owned(),
-    }
 }
 
 #[cfg(test)]

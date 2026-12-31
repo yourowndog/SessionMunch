@@ -23,6 +23,7 @@ use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sessionmunch_core::text::{one_line, truncate_chars};
 use sessionmunch_core::{NewWorkstreamEvent, SessionEvent, WorkstreamEventKind};
 
 #[cfg(test)]
@@ -1894,19 +1895,4 @@ fn cite(refs: &[EventRef]) -> String {
         String::new()
     };
     format!("{}{more}", shown.join(", "))
-}
-
-fn one_line(text: &str, max: usize) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() <= max {
-        joined
-    } else {
-        format!("{}...", truncate_chars(&joined, max))
-    }
-}
-
-fn truncate_chars(text: &str, max: usize) -> &str {
-    text.char_indices()
-        .nth(max)
-        .map_or(text, |(i, _)| &text[..i])
 }

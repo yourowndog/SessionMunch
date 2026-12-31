@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `capture-host enroll --provider gemini` no longer requires `--provisional`. The browser extension now loads on all of gemini.google.com, and still reads only enrolled chats. (#64)
 - Live capture now records the tool's real name and the command given to a shell tool, so a note says what ran instead of "tool non-file". Commands are redacted before storage and limited to 600 bytes. This replaces the earlier promise that hooks never store commands. Repositories with `[capture] ignore_paths` keep the old behaviour. (#67)
+- Made the comparison step of meaning-based search about 2.4 times faster, at the same precision. `backup` and the web home page now print sizes the same way as `status`. (#68)
 
 ### Fixed
 
