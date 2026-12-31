@@ -551,7 +551,7 @@ fn wrapper_updates_and_install_docs_use_verified_release_assets() {
         "README.md",
         "docs/install.md",
         "docs/windows.md",
-        "docs/issues-mempalace.md",
+        "docs/history/issues-mempalace.md",
     ] {
         let docs = read_repo(path);
         assert!(

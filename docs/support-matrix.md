@@ -6,7 +6,7 @@
 
 | Area | Status | Notes |
 |---|---|---|
-| Linux | Supported | Primary Docker/server target and CI platform. Published Docker images support `linux/amd64` and `linux/arm64`. Native Arch/AUR packages include system and user systemd units. |
+| Linux | Supported | Primary Docker/server target and CI platform. Releases publish x86_64 and ARM64 archives. The Docker image and the Arch package, which includes system and user systemd units, are built locally for now. |
 | macOS | Supported | Workspace tests run in CI; tagged releases publish native `sessionmunch-macos-aarch64.tar.gz` and `sessionmunch-macos-x86_64.tar.gz` binaries, which include a per-user launchd agent. The native binary is the recommended path on Apple Silicon. See [`docs/macos.md`](macos.md). |
 | Windows via WSL2 | Supported | Use the Linux install path inside WSL2 when the agent runs there. |
 | Native Windows | Experimental | Tagged releases publish `sessionmunch-windows-x86_64.zip` with `sessionmunch.exe`; Docker Desktop wrapper and source builds are also available. Local supported profiles default to host-native hook commands; Claude Code may use its Windows exec form, while other agents use native single command strings matching their hook schema. PowerShell/Git Bash scripts are compatibility fallbacks. See [`docs/windows.md`](windows.md). |

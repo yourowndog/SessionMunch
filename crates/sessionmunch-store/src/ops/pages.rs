@@ -364,7 +364,7 @@ pub(crate) fn upsert_page_in_tx(
             let unchanged_id = PageId::from_slice(&existing.id).map_err(StoreError::from)?;
             // The content short-circuit skips a new version row, but a
             // reconsolidation from a different session still cites the
-            // page it reaffirmed (P2, docs/design-hindsight-borrowings.md
+            // page it reaffirmed (P2, docs/history/design-hindsight-borrowings.md
             // §3) — record the evidence against the still-current id.
             insert_evidence_in_tx(tx, &unchanged_id, &page.evidence, now)?;
             return Ok((unchanged_id, Vec::new()));
@@ -579,7 +579,7 @@ pub(super) fn replace_links_in_tx(
 }
 
 /// Record a page write's evidence sources (P2,
-/// docs/design-hindsight-borrowings.md §3), in the same transaction as the
+/// docs/history/design-hindsight-borrowings.md §3), in the same transaction as the
 /// page upsert. `INSERT OR IGNORE` on the `(page_id, source_kind,
 /// source_id)` PK makes re-citing the same source a no-op — a session that
 /// reconsolidates the same path twice does not inflate the count. Empty

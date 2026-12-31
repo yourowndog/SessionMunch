@@ -14,7 +14,7 @@ the default-rank flips wait for a number. Targets the `release/2.2` line
 [`research-hindsight.md`](research-hindsight.md) §11 ("Strengths worth
 borrowing") and the landscape recommendations R3/R5 in
 [`research-2026-landscape.md`](research-2026-landscape.md). Extends, and is
-consistent with, [`design-page-ingestion-windows.md`](design-page-ingestion-windows.md)
+consistent with, [`design-page-ingestion-windows.md`](../design-page-ingestion-windows.md)
 (which already flagged two of these as follow-ups) and `docs/temporal.md`.
 Nothing here implies re-architecture; the whole point of the Hindsight study
 was that a paper-backed competitor converged on our substrate. This plan turns

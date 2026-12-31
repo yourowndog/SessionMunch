@@ -4797,14 +4797,14 @@ async fn memory_briefing_returns_structured_snapshot() {
     );
     // settled_first defaults to false: `settled` stays empty and is
     // therefore omitted from the JSON entirely (P4,
-    // docs/design-hindsight-borrowings.md §5).
+    // docs/history/design-hindsight-borrowings.md §5).
     assert!(
         !text.contains("\"settled\""),
         "settled must be omitted by default:\n{text}"
     );
 }
 
-/// P4 (docs/design-hindsight-borrowings.md §5): `settled_first: true`
+/// P4 (docs/history/design-hindsight-borrowings.md §5): `settled_first: true`
 /// leads the briefing with the project's `rule`/`decision` pages.
 /// Tool-level companion to the reader-level ordering test.
 #[tokio::test]

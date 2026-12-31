@@ -4,7 +4,7 @@
 //! identity coordinate for any memory. It is baked in from M0 even though v1
 //! ships single-workspace, so we never inherit basic-memory's v0.20 retrofit
 //! pain (issues #783, #834, #802 and friends — see
-//! `docs/issues-basic-memory.md`).
+//! `docs/history/issues-basic-memory.md`).
 
 use std::fmt;
 use std::path::Component;

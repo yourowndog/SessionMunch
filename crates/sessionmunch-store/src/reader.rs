@@ -618,7 +618,7 @@ pub struct SearchExplain {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rerank_score: Option<f32>,
     /// Number of `page_evidence` rows citing this page version (P2,
-    /// docs/design-hindsight-borrowings.md §3) — how many
+    /// docs/history/design-hindsight-borrowings.md §3) — how many
     /// sessions/observations/feedback/reconsolidation passes produced or
     /// reaffirmed it. Populated only on the explained path
     /// ([`Reader::hybrid_search_explained`]), batch-fetched after fusion;
@@ -1366,7 +1366,7 @@ pub struct BriefingSnapshot {
     /// evidence count then recency. Populated only when the caller opts
     /// in via `settled_first: true` on `memory_briefing` /
     /// `briefing_for_project(_with_slot_visibility)` (P4,
-    /// docs/design-hindsight-borrowings.md §5); empty and omitted from
+    /// docs/history/design-hindsight-borrowings.md §5); empty and omitted from
     /// JSON otherwise so the default briefing shape is unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settled: Vec<SettledPage>,
@@ -1391,7 +1391,7 @@ pub struct BriefingPage {
 /// One of a project's highest-standing `rule`/`decision` pages, surfaced
 /// by [`ReaderPool::briefing_for_project_with_slot_visibility`] only when
 /// the caller opts in via `settled_first: true` (P4,
-/// docs/design-hindsight-borrowings.md §5) — a bounded list an agent can
+/// docs/history/design-hindsight-borrowings.md §5) — a bounded list an agent can
 /// boot from instead of re-deriving settled answers from scratch.
 #[derive(Debug, Clone, Serialize)]
 pub struct SettledPage {

@@ -1,7 +1,7 @@
 //! Read-only, content-addressed snapshotting of perishable native harness
 //! transcript stores.
 //!
-//! The North Star (docs/SESSIONMUNCH-NORTH-STAR.md, §5.9) calls for an
+//! The North Star (docs/history/SESSIONMUNCH-NORTH-STAR.md, §5.9) calls for an
 //! emergency preservation step: before parsing/import design is complete, copy
 //! the native harness stores into hashed, read-only artifacts so a future
 //! importer can re-read the original bytes. This is a preservation step, not a

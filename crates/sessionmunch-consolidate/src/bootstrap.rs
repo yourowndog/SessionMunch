@@ -1629,7 +1629,7 @@ mod tests {
             "-m",
             "design: choose Karpathy compile-not-retrieve model over RAG for capture",
             "-m",
-            "We considered three alternatives — vector RAG, full-conversation-log replay, and Karpathy's wiki pattern. Chose the wiki because it keeps human-readable state we can grep, diff, and back up via git, and because compile-time consolidation moves cost off the hot read path. Vector RAG was rejected for the reasons in docs/research-karpathy-llm-wiki.md.",
+            "We considered three alternatives — vector RAG, full-conversation-log replay, and Karpathy's wiki pattern. Chose the wiki because it keeps human-readable state we can grep, diff, and back up via git, and because compile-time consolidation moves cost off the hot read path. Vector RAG was rejected for the reasons in docs/history/research-karpathy-llm-wiki.md.",
         ])?;
         Ok(())
     }
