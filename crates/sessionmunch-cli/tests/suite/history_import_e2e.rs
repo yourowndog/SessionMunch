@@ -502,6 +502,56 @@ fn hosted_chat_exports_are_searchable_and_account_scoped() {
         "--json",
     ]));
     assert_eq!(hidden.as_array().unwrap().len(), 0, "{hidden}");
+
+    let gemini = tmp.path().join("MyActivity.json");
+    std::fs::write(
+        &gemini,
+        serde_json::to_vec(&serde_json::json!([{
+            "header":"Gemini Apps","title":"Prompted geminihostedcanary",
+            "time":"2026-12-01T10:00:00.123Z",
+            "details":[{"name":"link","url":"https://gemini.google.com/app/0123456789abcdef"}],
+            "safeHtmlItem":[{"html":"<p>geminihostedcanary <strong>reply</strong></p>"}]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let import_gemini = |data: &Path, project: &str| {
+        let mut cmd = child(data, &home, &url);
+        cmd.args([
+            "import",
+            "chats",
+            "--provider",
+            "gemini",
+            "--account",
+            "fixture",
+            "--workspace",
+            "private-history",
+            "--project",
+            project,
+            "--json",
+        ])
+        .arg(&gemini);
+        cmd
+    };
+    let first = run_json(&mut import_gemini(&node_data, "hosted"));
+    assert_eq!(first["events_delivered"], 2, "{first}");
+    let replay = run_json(&mut import_gemini(&second_data, "hosted"));
+    assert_eq!(replay["events_already_known"], 2, "{replay}");
+    // Private history never follows the chat identity into another scope.
+    let moved = import_gemini(&second_data, "elsewhere").output().unwrap();
+    assert!(!moved.status.success());
+    let moved: serde_json::Value = serde_json::from_slice(&moved.stdout).unwrap();
+    assert_eq!(moved["events_delivered"], 0, "{moved}");
+    let problem = moved["delivery_problem"].as_str().unwrap();
+    assert!(problem.contains("hub rejected"), "{moved}");
+    let hits = run_json(child(&node_data, &home, &url).args([
+        "search-events",
+        "geminihostedcanary",
+        "--harness",
+        "gemini-chat",
+        "--json",
+    ]));
+    assert_eq!(hits.as_array().unwrap().len(), 2, "{hits}");
     drop(hub);
 }
 

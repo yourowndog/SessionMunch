@@ -9,6 +9,7 @@ mod artifact_client;
 mod capture_host;
 mod digest;
 mod drain;
+mod gemini_takeout;
 mod harness;
 mod hermes_history;
 mod history_import;

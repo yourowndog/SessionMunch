@@ -1,12 +1,13 @@
 # Hosted chat history
 
-Account-level ChatGPT and Claude conversations are distinct from local
+Account-level ChatGPT, Claude and Gemini conversations are distinct from local
 coding-agent journals. An MCP connection alone does not capture hosted chat
 history. Use the provider's account export, or an explicitly selected
 conversation JSON file in the same format.
 
 - [ChatGPT account data export](https://help.openai.com/en/articles/7260999-how-do-i-export-my-chatgpt-history-and-data)
 - [Claude account data export](https://support.claude.com/en/articles/9450526-how-can-i-export-my-claude-data)
+- [Gemini Apps activity export](https://support.google.com/gemini/answer/16920332)
 
 Extract the conversation JSON files locally, keep the original archive in
 private storage, and do not pass unrelated account/profile/credential files.
@@ -52,6 +53,31 @@ boundary. For live hosted capture, prefer an opt-in
 provider-supported interface or local browser collector of visible messages
 that emits the same identity and event format. Do not collect authentication
 cookies, use hidden account APIs or silently upload unrelated conversations.
+
+## Gemini (Google Takeout)
+
+In Google Takeout select **My Activity > Gemini Apps**, choose **JSON** for
+the activity records, extract the archive and import `MyActivity.json`:
+
+```bash
+sessionmunch import chats --provider gemini --account personal \
+  --workspace private-history --project hosted --dry-run --json \
+  "Takeout/My Activity/Gemini Apps/MyActivity.json"
+```
+
+Takeout is an activity log, not a list of conversations. The importer groups
+prompts by the chat ID in each entry's link and stores the reply as readable
+text. What to expect:
+
+- **Identity.** Sessions use (provider, account label, chat ID). Takeout has no
+  message ID, so a message is identified by chat ID, activity time and role.
+  Importing a newer export adds only what is new.
+- **Counted, not imported.** Prompts without a chat ID, prompts linked to more
+  than one chat, Gemini Live, feedback, generated media and attachments.
+- **Prompts without a reply.** Some entries carry no reply text; the prompt is
+  still imported and the number is reported.
+- **English only.** Google translates activity titles. With another account
+  language the import stops with an error instead of guessing.
 
 ## Live finalized visible turns (observed format)
 

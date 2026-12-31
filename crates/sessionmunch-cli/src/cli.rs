@@ -360,6 +360,8 @@ pub enum ChatExportProvider {
     #[value(name = "chatgpt")]
     ChatGpt,
     Claude,
+    /// Google Takeout `MyActivity.json` for Gemini Apps.
+    Gemini,
 }
 
 #[derive(Debug, Args)]

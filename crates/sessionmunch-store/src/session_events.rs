@@ -80,7 +80,9 @@ pub(crate) fn begin_session_with_provenance(
             // destination just because the account/session identity matches.
             if matches!(
                 session.agent_kind,
-                sessionmunch_core::AgentKind::ChatGpt | sessionmunch_core::AgentKind::ClaudeChat
+                sessionmunch_core::AgentKind::ChatGpt
+                    | sessionmunch_core::AgentKind::ClaudeChat
+                    | sessionmunch_core::AgentKind::GeminiChat
             ) && (workspace.as_deref() != Some(&session.workspace_id.as_bytes()[..])
                 || project.as_deref() != Some(&session.project_id.as_bytes()[..])
                 || owner != session.actor_user)

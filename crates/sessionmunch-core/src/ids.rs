@@ -253,6 +253,8 @@ pub enum AgentKind {
     ChatGpt,
     /// Anthropic hosted Claude chat (web and desktop account history).
     ClaudeChat,
+    /// Google hosted Gemini chat (web and mobile account history).
+    GeminiChat,
     /// Anything else (manual capture, future agents).
     Other,
 }
@@ -263,7 +265,7 @@ impl AgentKind {
     /// CHECK constraint accepts every kind (the Zero integration shipped
     /// with the enum variant but without the V26 migration and only a
     /// live test caught it). Extend together with the enum.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::OpenCode,
@@ -286,6 +288,7 @@ impl AgentKind {
         Self::Zcode,
         Self::ChatGpt,
         Self::ClaudeChat,
+        Self::GeminiChat,
         Self::Other,
     ];
 
@@ -315,6 +318,7 @@ impl AgentKind {
             Self::Zcode => "zcode",
             Self::ChatGpt => "chatgpt",
             Self::ClaudeChat => "claude-chat",
+            Self::GeminiChat => "gemini-chat",
             Self::Other => "other",
         }
     }
@@ -347,6 +351,7 @@ impl AgentKind {
             "zcode" | "zai" => Self::Zcode,
             "chatgpt" | "chatgpt-web" | "chatgpt-desktop" => Self::ChatGpt,
             "claude-chat" | "claude-web" => Self::ClaudeChat,
+            "gemini-chat" | "gemini-web" => Self::GeminiChat,
             _ => Self::Other,
         }
     }
@@ -396,6 +401,7 @@ impl AgentKind {
                 | Self::Pool
                 | Self::ChatGpt
                 | Self::ClaudeChat
+                | Self::GeminiChat
                 | Self::Other
         )
     }
