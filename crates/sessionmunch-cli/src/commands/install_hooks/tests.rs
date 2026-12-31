@@ -9,7 +9,7 @@ use super::*;
 /// presence rather than `config.state`, so a marker with an empty
 /// `[capture]` section — `state` is "inactive" either way — still admits
 /// capture.
-const CAPTURE_ADMIT_GATE_TS: &str = "const markerPresent = !!findMarker(cwd); if (CAPTURE_MODE === \"allowlist\" && !markerPresent) return { disposition: \"drop\", payload };";
+const CAPTURE_ADMIT_GATE_TS: &str = "const markerPresent = !!findMarker(cwd);\n  if (CAPTURE_MODE === \"allowlist\" && !markerPresent) return { disposition: \"drop\", payload };";
 
 /// #446's binding requirement: "a protection that disappears on upgrade
 /// without saying so is worse than no protection". A bare `--apply` — what

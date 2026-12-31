@@ -713,7 +713,7 @@ Read these:
 | Response structs (`PageHit`, `WorkspaceSummary`, `BriefingSnapshot`, `HealthPage`, `SessionSummary`, `ObservationRecord`, …) | `crates/sessionmunch-store/src/reader.rs` |
 | Session listing + per-session observation readers (`sessions_for_scope`, `session_summary_scoped`, `session_observations_scoped`) | `crates/sessionmunch-store/src/reader.rs` |
 | 27 integration tests covering every endpoint (auth, 400s, 404s, multi-scope correctness, SPA fallback) | `crates/sessionmunch-web/tests/routes.rs` |
-| Auth + middleware layering | `crates/sessionmunch-cli/src/commands/serve.rs` (`mount_web_router`, `apply_http_layers`) |
+| Auth + middleware layering | `crates/sessionmunch-cli/src/commands/serve/http.rs` (`HttpServer::router`) |
 | Custom-UI dir validation | `crates/sessionmunch-cli/src/commands/serve.rs` (`validate_web_ui_args`) |
 
 ## 9. CORS

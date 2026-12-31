@@ -344,6 +344,12 @@ fn kiro_cli_home_join(
         .join(child))
 }
 
+/// Writes the hooks of an agent whose config format only it uses.
+type ApplyOwnFormat =
+    fn(&HostEnv, &Path, &str, Option<&str>, &Path, &InstallHooksArgs) -> Result<()>;
+/// Prints the hooks of an agent whose config format only it uses.
+type RenderOwnFormat = fn(&HostEnv, &Path, &str, Option<&str>, &Path, Option<&str>) -> Result<()>;
+
 /// Run the `install-hooks` subcommand.
 ///
 /// # Errors
@@ -439,6 +445,7 @@ pub fn run(config: &Config, host: &HostEnv, mut args: InstallHooksArgs) -> Resul
              break cross-agent continuity."
         );
     }
+    let hooks_dir = || resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir);
     if args.apply {
         // #446: settle the capture failure mode before any agent-specific
         // work, and say which mode is in force. A protection the operator
@@ -471,8 +478,6 @@ pub fn run(config: &Config, host: &HostEnv, mut args: InstallHooksArgs) -> Resul
         // into `args` here means every downstream renderer picks it up with no
         // per-agent plumbing.
         args.project_strategy = install_project_strategy(host, &args);
-        let hooks_dir =
-            || resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir);
         let json_hooks = |target: &JsonHookTarget| {
             apply_json_hooks(
                 host,
@@ -486,6 +491,16 @@ pub fn run(config: &Config, host: &HostEnv, mut args: InstallHooksArgs) -> Resul
         };
         let generated_file = |target: &GeneratedFileTarget| {
             apply_generated_file(host, target, &server_url, auth, &args, &capture_mode)
+        };
+        let own_format = |apply: ApplyOwnFormat| {
+            apply(
+                host,
+                &hooks_dir()?,
+                &server_url,
+                auth,
+                &config.data_dir,
+                &args,
+            )
         };
         return match args.agent {
             AgentChoice::OpenCode => generated_file(&OPENCODE_PLUGIN),
@@ -509,44 +524,37 @@ pub fn run(config: &Config, host: &HostEnv, mut args: InstallHooksArgs) -> Resul
             AgentChoice::Openclaw => {
                 openclaw_plugin::apply(&server_url, auth, &args, &capture_mode)
             }
-            AgentChoice::KimiCode => apply_to_kimi_code_config(
-                host,
-                &hooks_dir()?,
-                &server_url,
-                auth,
-                &config.data_dir,
-                &args,
-            ),
-            AgentChoice::KiroCli => apply_to_kiro_cli_agent_configs(
-                host,
-                &hooks_dir()?,
-                &server_url,
-                auth,
-                &config.data_dir,
-                &args,
-            ),
-            AgentChoice::KiroCliV3 => apply_to_kiro_cli_v3_hooks(
-                host,
-                &hooks_dir()?,
-                &server_url,
-                auth,
-                &config.data_dir,
-                &args,
-            ),
-            AgentChoice::Pool => apply_to_pool(
-                host,
-                &hooks_dir()?,
-                &server_url,
-                auth,
-                &config.data_dir,
-                &args,
-            ),
+            AgentChoice::KimiCode => own_format(apply_to_kimi_code_config),
+            AgentChoice::KiroCli => own_format(apply_to_kiro_cli_agent_configs),
+            AgentChoice::KiroCliV3 => own_format(apply_to_kiro_cli_v3_hooks),
+            AgentChoice::Pool => own_format(apply_to_pool),
         };
     }
     let strategy = args.project_strategy.and_then(ProjectStrategyArg::baked);
     // Preview must bake the same `CAPTURE_MODE` the next `--apply` would
     // persist (#661) — resolved read-only so a bare preview never writes.
     let preview_capture_mode = resolve_capture_mode(&config.data_dir, args.capture_mode);
+    let shared_format = |agent: &str, events: &[&[(&str, &str)]]| {
+        render_agent(
+            host,
+            agent,
+            &hooks_dir()?,
+            &server_url,
+            auth,
+            strategy,
+            events,
+        )
+    };
+    let own_format = |render: RenderOwnFormat| {
+        render(
+            host,
+            &hooks_dir()?,
+            &server_url,
+            auth,
+            &config.data_dir,
+            strategy,
+        )
+    };
     match args.agent {
         AgentChoice::OpenCode => {
             render_opencode_plugin(&server_url, auth, strategy, &preview_capture_mode)
@@ -566,15 +574,13 @@ pub fn run(config: &Config, host: &HostEnv, mut args: InstallHooksArgs) -> Resul
             &preview_capture_mode,
         ),
         AgentChoice::ClaudeCode => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
             let settings_path = match &args.config_file {
                 Some(p) => p.clone(),
                 None => claude_settings_path(host)?,
             };
             render_claude_code(
                 host,
-                &hooks_dir,
+                &hooks_dir()?,
                 &server_url,
                 auth,
                 &config.data_dir,
@@ -586,149 +592,26 @@ pub fn run(config: &Config, host: &HostEnv, mut args: InstallHooksArgs) -> Resul
                 },
             )
         }
-        AgentChoice::Codex => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_agent(
-                host,
-                "codex",
-                &hooks_dir,
-                &server_url,
-                auth,
-                strategy,
-                &[CODEX_PROFILE.events],
-            )
-        }
-        AgentChoice::CommandCode => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_agent(
-                host,
-                "command-code",
-                &hooks_dir,
-                &server_url,
-                auth,
-                strategy,
-                &[COMMAND_CODE_PROFILE.events],
-            )
-        }
-        AgentChoice::Cursor => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_agent(
-                host,
-                "cursor",
-                &hooks_dir,
-                &server_url,
-                auth,
-                strategy,
-                &[CURSOR_PROFILE.events],
-            )
-        }
-        AgentChoice::GeminiCli => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_agent(
-                host,
-                "gemini-cli",
-                &hooks_dir,
-                &server_url,
-                auth,
-                strategy,
-                &[GEMINI_PROFILE.events],
-            )
-        }
-        AgentChoice::AntigravityCli => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_agent(
-                host,
-                "antigravity-cli",
-                &hooks_dir,
-                &server_url,
-                auth,
-                strategy,
-                &[&ANTIGRAVITY_TOOL_EVENTS, &ANTIGRAVITY_LIFECYCLE_EVENTS],
-            )
-        }
-        AgentChoice::Grok => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_grok(
-                host,
-                &hooks_dir,
-                &server_url,
-                auth,
-                &config.data_dir,
-                strategy,
-            )
-        }
+        AgentChoice::Codex => shared_format("codex", &[CODEX_PROFILE.events]),
+        AgentChoice::CommandCode => shared_format("command-code", &[COMMAND_CODE_PROFILE.events]),
+        AgentChoice::Cursor => shared_format("cursor", &[CURSOR_PROFILE.events]),
+        AgentChoice::GeminiCli => shared_format("gemini-cli", &[GEMINI_PROFILE.events]),
+        AgentChoice::AntigravityCli => shared_format(
+            "antigravity-cli",
+            &[&ANTIGRAVITY_TOOL_EVENTS, &ANTIGRAVITY_LIFECYCLE_EVENTS],
+        ),
+        AgentChoice::Grok => own_format(render_grok),
         AgentChoice::Zero => render_zero(&server_url, auth, &config.data_dir, strategy),
         AgentChoice::Zcode => render_zcode(&server_url, auth, &config.data_dir, strategy),
-        AgentChoice::Devin => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_devin(
-                host,
-                &hooks_dir,
-                &server_url,
-                auth,
-                &config.data_dir,
-                strategy,
-            )
-        }
+        AgentChoice::Devin => own_format(render_devin),
         AgentChoice::Openclaw => {
             openclaw_plugin::render(&server_url, auth, strategy, &preview_capture_mode);
             Ok(())
         }
-        AgentChoice::KimiCode => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_kimi_code(
-                host,
-                &hooks_dir,
-                &server_url,
-                auth,
-                &config.data_dir,
-                strategy,
-            )
-        }
-        AgentChoice::KiroCli => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_kiro_cli(
-                host,
-                &hooks_dir,
-                &server_url,
-                auth,
-                &config.data_dir,
-                strategy,
-            )
-        }
-        AgentChoice::KiroCliV3 => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_kiro_cli_v3(
-                host,
-                &hooks_dir,
-                &server_url,
-                auth,
-                &config.data_dir,
-                strategy,
-            )
-        }
-        AgentChoice::Pool => {
-            let hooks_dir =
-                resolve_hooks_dir(args.hooks_dir.as_deref(), args.agent, &config.data_dir)?;
-            render_pool(
-                host,
-                &hooks_dir,
-                &server_url,
-                auth,
-                &config.data_dir,
-                strategy,
-            )
-        }
+        AgentChoice::KimiCode => own_format(render_kimi_code),
+        AgentChoice::KiroCli => own_format(render_kiro_cli),
+        AgentChoice::KiroCliV3 => own_format(render_kiro_cli_v3),
+        AgentChoice::Pool => own_format(render_pool),
     }
 }
 
