@@ -799,6 +799,16 @@ impl SessionMunchServer {
         }
     }
 
+    /// Provider/model/dim only select which stored vectors are eligible;
+    /// with no query vector the vector stream never runs, so the empty
+    /// triple is inert rather than a fake identity.
+    fn vector_identity(&self, has_query_vec: bool) -> (String, String, u32) {
+        match &self.embedder {
+            Some(e) if has_query_vec => (e.provider().to_string(), e.model().to_string(), e.dim()),
+            _ => (String::new(), String::new(), 0),
+        }
+    }
+
     async fn search_project(
         &self,
         workspace_id: WorkspaceId,
@@ -810,13 +820,7 @@ impl SessionMunchServer {
         // the `expires_at > cutoff` guard, i.e. expired pages stay
         // searchable when the caller opted in.
         let expiry_cutoff = options.include_expired.then_some(i64::MIN);
-        // Provider/model/dim only select which stored vectors are
-        // eligible; with no query vector the vector stream never runs,
-        // so the empty triple is inert rather than a fake identity.
-        let (provider, model, dim) = match (&self.embedder, options.query_vec) {
-            (Some(e), Some(_)) => (e.provider().to_string(), e.model().to_string(), e.dim()),
-            _ => (String::new(), String::new(), 0),
-        };
+        let (provider, model, dim) = self.vector_identity(options.query_vec.is_some());
         let fused: Vec<(PageHit, Option<sessionmunch_store::SearchExplain>)> = if options.explain {
             self.reader
                 .hybrid_search_explained(
@@ -1494,47 +1498,20 @@ impl SessionMunchServer {
             Some(self.resolve_query_scopes(&args.scopes).await?)
         };
         let hits = if let Some(scopes) = &resolved_scopes {
-            let mut hits_by_id: HashMap<
-                PageId,
-                (PageHit, Option<sessionmunch_store::SearchExplain>),
-            > = HashMap::new();
-            for &(ws, proj) in scopes {
-                let hits = self
-                    .search_project(
-                        ws,
-                        proj,
-                        ProjectSearchOptions {
-                            query: &args.query,
-                            query_vec: query_vec.as_deref(),
-                            limit: candidate_limit,
-                            include_expired,
-                            explain,
-                        },
-                    )
-                    .await
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-                for hit in hits {
-                    hits_by_id
-                        .entry(hit.0.id)
-                        .and_modify(|existing| {
-                            if hit.0.rank < existing.0.rank {
-                                *existing = hit.clone();
-                            }
-                        })
-                        .or_insert(hit);
-                }
-            }
-            let mut hits: Vec<(PageHit, Option<sessionmunch_store::SearchExplain>)> =
-                hits_by_id.into_values().collect();
-            hits.sort_by(|a, b| {
-                a.0.rank
-                    .partial_cmp(&b.0.rank)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.0.path.as_str().cmp(b.0.path.as_str()))
-                    .then_with(|| a.0.id.as_bytes().cmp(b.0.id.as_bytes()))
-            });
-            hits.truncate(candidate_limit);
-            Ok(hits)
+            let (provider, model, dim) = self.vector_identity(query_vec.is_some());
+            self.reader
+                .hybrid_search_scopes(
+                    scopes,
+                    &args.query,
+                    query_vec.as_deref(),
+                    &provider,
+                    &model,
+                    dim,
+                    candidate_limit,
+                    include_expired.then_some(i64::MIN),
+                    explain,
+                )
+                .await
         } else {
             let (ws, proj) = self
                 .effective_ids_for_read_args_with_actor(

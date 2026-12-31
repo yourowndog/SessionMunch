@@ -533,6 +533,65 @@ impl ReaderPool {
             .collect())
     }
 
+    /// [`Self::hybrid_search`] over several projects, returned as one list.
+    ///
+    /// Each project is searched on its own, then the hits are re-ranked
+    /// together by [`fuse_across_projects`]. Score details are present only
+    /// when `explain` is set.
+    ///
+    /// # Errors
+    /// Propagates any SQL or pool error.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn hybrid_search_scopes(
+        &self,
+        scopes: &[(WorkspaceId, ProjectId)],
+        query: &str,
+        query_vec: Option<&[f32]>,
+        provider: &str,
+        model: &str,
+        dim: u32,
+        limit: usize,
+        expiry_cutoff_us: Option<i64>,
+        explain: bool,
+    ) -> StoreResult<Vec<(PageHit, Option<SearchExplain>)>> {
+        let mut hits = Vec::new();
+        for &(workspace_id, project_id) in scopes {
+            hits.extend(
+                self.hybrid_search_inner(
+                    workspace_id,
+                    project_id,
+                    query.to_owned(),
+                    query_vec.map(<[f32]>::to_vec),
+                    provider.to_owned(),
+                    model.to_owned(),
+                    dim,
+                    limit,
+                    expiry_cutoff_us,
+                    true,
+                )
+                .await?
+                .into_iter()
+                .map(|(hit, details)| (hit, details.unwrap_or_default())),
+            );
+        }
+        // One project is already ranked on a single scale.
+        if scopes.len() > 1 {
+            fuse_across_projects(&mut hits);
+        }
+        hits.truncate(limit);
+        if explain {
+            let ids: Vec<PageId> = hits.iter().map(|(hit, _)| hit.id).collect();
+            let counts = self.page_evidence_counts(&ids).await?;
+            for (hit, details) in &mut hits {
+                details.evidence_count = Some(counts.get(&hit.id).copied().unwrap_or(0));
+            }
+        }
+        Ok(hits
+            .into_iter()
+            .map(|(hit, details)| (hit, explain.then_some(details)))
+            .collect())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn hybrid_search_inner(
         &self,
@@ -830,5 +889,163 @@ impl ReaderPool {
         });
         out.truncate(limit);
         Ok(out)
+    }
+}
+
+/// Re-rank hits from several projects on one scale, best first.
+///
+/// A fused rank only says where a hit stood inside its own project, so the
+/// best hit of every project scores the same however weak it is. The raw
+/// stream scores do compare: BM25 uses statistics of the whole index, and
+/// cosine similarity is absolute. This ranks each stream across all the hits
+/// and repeats the RRF sum. Entity weights are inverse frequencies within a
+/// project and graph hits carry only a position, so those two streams are
+/// ordered by the best signal they have.
+fn fuse_across_projects(hits: &mut [(PageHit, SearchExplain)]) {
+    /// Give every hit that has a score its 1-based rank, lowest key first.
+    /// Equal scores share a rank, so no project wins a tie by position.
+    fn rank_stream(
+        hits: &mut [(PageHit, SearchExplain)],
+        key: impl Fn(&SearchExplain) -> Option<f64>,
+        set: impl Fn(&mut SearchExplain, usize, f64),
+    ) {
+        let mut order: Vec<(f64, usize)> = hits
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (_, details))| key(details).map(|score| (score, idx)))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut rank = 0;
+        let mut previous = None;
+        for (position, (score, idx)) in order.into_iter().enumerate() {
+            if previous != Some(score) {
+                rank = position + 1;
+                previous = Some(score);
+            }
+            set(&mut hits[idx].1, rank, 1.0 / (60.0 + rank as f64));
+        }
+    }
+
+    rank_stream(
+        hits,
+        |d| d.fts_score,
+        |d, rank, contrib| {
+            d.fts_rank = Some(rank);
+            d.rrf.fts = contrib;
+        },
+    );
+    rank_stream(
+        hits,
+        |d| d.cosine.map(|c| -f64::from(c)),
+        |d, rank, contrib| {
+            d.vector_rank = Some(rank);
+            d.rrf.vector = contrib;
+        },
+    );
+    rank_stream(
+        hits,
+        |d| d.abstract_cosine.map(|c| -f64::from(c)),
+        |d, rank, contrib| {
+            d.abstract_rank = Some(rank);
+            d.rrf.abstract_vector = contrib;
+        },
+    );
+    rank_stream(
+        hits,
+        |d| d.entity_weight.map(|w| -w),
+        |d, rank, contrib| {
+            d.entity_rank = Some(rank);
+            d.rrf.entity = contrib;
+        },
+    );
+    rank_stream(
+        hits,
+        |d| d.graph_rank.map(|r| r as f64),
+        |d, rank, contrib| {
+            d.graph_rank = Some(rank);
+            d.rrf.graph = contrib;
+        },
+    );
+    for (hit, details) in hits.iter_mut() {
+        let rrf = &details.rrf;
+        details.fused = rrf.fts + rrf.vector + rrf.abstract_vector + rrf.entity + rrf.graph;
+        hit.rank = apply_rank_multiplier(-details.fused, details.authority.unwrap_or(1.0));
+    }
+    hits.sort_by(|a, b| {
+        a.0.rank
+            .total_cmp(&b.0.rank)
+            .then_with(|| a.0.path.as_str().cmp(b.0.path.as_str()))
+            .then_with(|| a.0.id.as_bytes().cmp(b.0.id.as_bytes()))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(path: &str, details: SearchExplain) -> (PageHit, SearchExplain) {
+        let hit = PageHit {
+            id: PageId::new(),
+            path: PagePath::new(path).unwrap(),
+            title: path.to_string(),
+            snippet: String::new(),
+            rank: -1.0,
+        };
+        (hit, details)
+    }
+
+    #[test]
+    fn a_weak_project_winner_does_not_outrank_strong_hits_elsewhere() {
+        // `a-weak` led its own project; the strong pages share another one.
+        let mut hits = vec![
+            hit(
+                "a-weak.md",
+                SearchExplain {
+                    fts_rank: Some(1),
+                    fts_score: Some(-1.0),
+                    vector_rank: Some(1),
+                    cosine: Some(0.2),
+                    ..SearchExplain::default()
+                },
+            ),
+            hit(
+                "strong.md",
+                SearchExplain {
+                    fts_rank: Some(1),
+                    fts_score: Some(-9.0),
+                    vector_rank: Some(1),
+                    cosine: Some(0.9),
+                    ..SearchExplain::default()
+                },
+            ),
+            hit(
+                "second.md",
+                SearchExplain {
+                    fts_rank: Some(2),
+                    fts_score: Some(-8.0),
+                    vector_rank: Some(2),
+                    cosine: Some(0.8),
+                    ..SearchExplain::default()
+                },
+            ),
+        ];
+        fuse_across_projects(&mut hits);
+        let order: Vec<&str> = hits.iter().map(|(h, _)| h.path.as_str()).collect();
+        assert_eq!(order, ["strong.md", "second.md", "a-weak.md"]);
+        assert_eq!(hits[2].1.fts_rank, Some(3));
+        assert!((hits[2].1.fused - 2.0 / 63.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn page_authority_still_applies_and_equal_scores_share_a_rank() {
+        let details = |authority| SearchExplain {
+            fts_score: Some(-5.0),
+            authority: Some(authority),
+            ..SearchExplain::default()
+        };
+        let mut hits = vec![hit("a.md", details(1.0)), hit("canonical.md", details(1.2))];
+        fuse_across_projects(&mut hits);
+        assert_eq!(hits[0].0.path.as_str(), "canonical.md");
+        assert_eq!(hits[0].1.fts_rank, hits[1].1.fts_rank);
     }
 }

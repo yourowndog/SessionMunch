@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed the order of `memory_query` results when `scopes` names several projects. Each project's best match used to tie for first place however weak it was; results are now ranked together. (#66)
 - Fixed `install-hooks` failing with "could not locate hooks directory" after `install.sh` or any other install that copied only the binary. The hook scripts are now compiled into it. (#62)
 - Fixed redaction running after excerpts were shortened, which stored long private keys and the start of some passwords in the clear. (#62)
 - Redacted passwords in quoted key/value pairs, `PASSWORD=` assignments and `curl`/`mysql` flags, plus npm, PyPI, GitLab, Docker, Hugging Face and SendGrid tokens. Redaction now keeps the key name. (#62)
