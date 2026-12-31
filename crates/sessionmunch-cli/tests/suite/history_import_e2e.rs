@@ -3,7 +3,6 @@
 //! against a native Claude Code transcript store, and `search-events` over
 //! the result — no LLM, no summary in between.
 
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -40,33 +39,38 @@ impl Drop for Hub {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
+/// Start a hub on a port the kernel picks and read that port from its log.
+/// Reserving a port first and handing it to the child lets two parallel tests
+/// receive the same one, and then both talk to whichever hub bound it.
 fn start_hub(data_dir: &Path, home: &Path) -> (Hub, String) {
-    let port = free_port();
-    let url = format!("http://127.0.0.1:{port}");
-    let hub = child(data_dir, home, &url)
-        .args(["serve", "--transport", "http", "--bind"])
-        .arg(format!("127.0.0.1:{port}"))
+    let log = data_dir.with_extension("log");
+    let hub = child(data_dir, home, "http://127.0.0.1:1")
+        .args(["serve", "--transport", "http", "--bind", "127.0.0.1:0"])
+        .env("RUST_LOG", "info")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&log).expect("create hub log"))
         .spawn()
         .expect("spawn serve");
     let hub = Hub(hub);
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return (hub, url);
+        let text = std::fs::read(&log).unwrap_or_default();
+        if let Some(port) = listening_port(&String::from_utf8_lossy(&text)) {
+            return (hub, format!("http://127.0.0.1:{port}"));
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("hub never started listening on {url}");
+    panic!("hub never started listening; see {}", log.display());
+}
+
+/// The port in the hub's complete "server ready" log line, if it is there yet.
+fn listening_port(log: &str) -> Option<u16> {
+    let line = log
+        .split_inclusive('\n')
+        .find(|line| line.contains("MCP HTTP server ready") && line.ends_with('\n'))?;
+    let port = line.split("127.0.0.1:").nth(1)?;
+    let end = port.find(|c: char| !c.is_ascii_digit())?;
+    port[..end].parse().ok()
 }
 
 fn write_claude_transcript(home: &Path) {
