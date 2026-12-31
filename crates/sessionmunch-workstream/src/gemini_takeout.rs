@@ -32,8 +32,8 @@ pub(crate) fn parse(
     let agent = HostedChatProvider::Gemini.agent();
     let mut out = HostedChatExport::default();
     let mut chats: BTreeMap<String, Vec<Prompt<'_>>> = BTreeMap::new();
-    let (mut other, mut no_chat, mut ambiguous, mut no_time, mut no_reply, mut files) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut other, mut no_chat, mut ambiguous, mut no_time, mut no_reply, mut blank, mut files) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     for entry in entries {
         let Some(text) = entry
             .get("title")
@@ -74,9 +74,13 @@ pub(crate) fn parse(
             .flatten()
             .filter_map(|item| item.get("html").and_then(Value::as_str))
             .map(html_to_text)
-            .filter(|t| !t.is_empty())
+            // A lone rule or empty code block is not a reply.
+            .filter(|t| !t.trim_matches(['-', '`', '\n', ' ']).is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
+        if text.trim().is_empty() {
+            blank += 1;
+        }
         if reply.is_empty() {
             no_reply += 1;
         }
@@ -143,6 +147,10 @@ pub(crate) fn parse(
         (
             no_reply,
             "prompts exported without reply text (prompt imported)",
+        ),
+        (
+            blank,
+            "prompts with no text, such as an attachment alone (reply imported)",
         ),
         (files, "attached files not imported"),
     ] {
@@ -496,6 +504,25 @@ mod tests {
             error.contains("English") && !error.contains("geheim"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn blank_prompts_and_replies_are_reported_not_stored() {
+        let mut entry = prompt("", "2026-12-01T10:00:00Z", &[CHAT], Some("<p>a cat</p>"));
+        entry["attachedFiles"] = json!(["cat.png"]);
+        let out = run(&[
+            entry,
+            prompt(
+                "q",
+                "2026-12-01T10:01:00Z",
+                &[CHAT],
+                Some("<pre><code></code></pre>\n<hr>\n"),
+            ),
+        ]);
+        let events = &out.chats[0].transcript.events;
+        let got: Vec<_> = events.iter().map(|e| e.content.as_str()).collect();
+        assert_eq!(got, ["a cat", "q"]);
+        assert_eq!(out.notes.len(), 3, "{:?}", out.notes);
     }
 
     #[test]
