@@ -37,6 +37,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::{AgentChoice, SetupAgentArgs};
+use crate::commands::install_hooks::{
+    copy_hook_file, copy_support_hook_scripts, is_hook_script_file,
+};
 use crate::commands::render_shared::{
     ANTIGRAVITY_LIFECYCLE_EVENTS, ANTIGRAVITY_TOOL_EVENTS, CODEX_PROFILE, COMMAND_CODE_PROFILE,
     CURSOR_PROFILE, GEMINI_PROFILE, KIMI_CODE_EVENTS, KIRO_CLI_V2_EVENTS, KIRO_CLI_V3_EVENTS,
@@ -108,25 +111,20 @@ pub fn run(config: &Config, host: &HostEnv, args: SetupAgentArgs) -> Result<()> 
         if !from.is_file() || !is_hook_script_file(&from) {
             continue;
         }
-        let file_name = from
-            .file_name()
-            .with_context(|| format!("invalid hook script path {}", from.display()))?;
-        let to = dest_dir.join(file_name);
-        fs::copy(&from, &to)
-            .with_context(|| format!("copying {} → {}", from.display(), to.display()))?;
-        // Preserve executable bit so the agent CLI can actually run
-        // the scripts. On Windows this is a no-op.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&to)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&to, perms)?;
-        }
+        copy_hook_file(&from, &dest_dir)?;
         copied += 1;
     }
 
     copy_support_hook_scripts(&source, &dest_dir)?;
+    // Extraction keeps the bundle's own layout: `_lib.sh` sits one level above
+    // the agent directory, where `install-hooks` expects to find it.
+    if let (Some(shared), Some(dest_root)) = (
+        source.parent().map(|p| p.join("_lib.sh")),
+        dest_dir.parent(),
+    ) && shared.is_file()
+    {
+        copy_hook_file(&shared, dest_root)?;
+    }
 
     eprintln!(
         "✓ Extracted {copied} hook script(s) from {} to {}",
@@ -501,53 +499,6 @@ fn event_script_paths(
         }
     }
     paths
-}
-
-fn is_hook_script_file(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|s| s.to_str()),
-        Some("sh" | "ps1")
-    )
-}
-
-fn copy_support_hook_scripts(source_dir: &Path, dest_dir: &Path) -> Result<()> {
-    let Some(source_hooks_root) = source_dir.parent() else {
-        return Ok(());
-    };
-    let Some(dest_hooks_root) = dest_dir.parent() else {
-        return Ok(());
-    };
-    let shared_lib = source_hooks_root.join("_lib.sh");
-    if shared_lib.is_file() {
-        let to = dest_hooks_root.join("_lib.sh");
-        fs::copy(&shared_lib, &to)
-            .with_context(|| format!("copying {} → {}", shared_lib.display(), to.display()))?;
-    }
-
-    let source_lib = source_hooks_root.join("lib");
-    if !source_lib.is_dir() {
-        return Ok(());
-    }
-
-    let dest_lib = dest_hooks_root.join("lib");
-    fs::create_dir_all(&dest_lib)
-        .with_context(|| format!("creating hook support dir {}", dest_lib.display()))?;
-    for entry in fs::read_dir(&source_lib)
-        .with_context(|| format!("reading hook support dir {}", source_lib.display()))?
-    {
-        let entry = entry?;
-        let from = entry.path();
-        if !from.is_file() || from.extension().and_then(|s| s.to_str()) != Some("ps1") {
-            continue;
-        }
-        let to = dest_lib.join(
-            from.file_name()
-                .with_context(|| format!("invalid hook support path {}", from.display()))?,
-        );
-        fs::copy(&from, &to)
-            .with_context(|| format!("copying {} → {}", from.display(), to.display()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

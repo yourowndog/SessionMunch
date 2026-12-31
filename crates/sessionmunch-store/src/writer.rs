@@ -1,11 +1,11 @@
 //! Single-writer SQLite actor.
 //!
 //! Every mutating SQL statement flows through one dedicated OS thread that
-//! owns the writer [`rusqlite::Connection`]. Callers send [`WriteCmd`]
-//! variants over an mpsc channel and receive results back through a
-//! `oneshot`. This pattern eliminates the `database is locked` failure
-//! mode that bit cognee (#2717) — there is exactly one writer at all
-//! times, by construction.
+//! owns the writer [`rusqlite::Connection`]. Each [`WriterHandle`] method
+//! sends that thread a closure over an mpsc channel and gets the result back
+//! through a `oneshot`. This eliminates the `database is locked` failure mode
+//! that bit cognee (#2717): there is exactly one writer at all times, by
+//! construction.
 
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -49,620 +49,11 @@ pub struct StartupContextAcceptance {
     pub managed_context_accepted: bool,
 }
 
-/// Commands accepted by the writer thread.
-pub(crate) enum WriteCmd {
-    GetOrCreateWorkspace {
-        name: String,
-        reply: oneshot::Sender<StoreResult<WorkspaceId>>,
-    },
-    GetOrCreateProject {
-        workspace_id: WorkspaceId,
-        name: String,
-        repo_path: Option<String>,
-        reply: oneshot::Sender<StoreResult<ProjectId>>,
-    },
-    EnsureProjectWorkspace {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    EnsureWorkspaceWithId {
-        id: WorkspaceId,
-        name: String,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    EnsureProjectWithId {
-        id: ProjectId,
-        workspace_id: WorkspaceId,
-        name: String,
-        repo_path: Option<String>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    ScopeIsPurged {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    PurgedSessionIds {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        reply: oneshot::Sender<StoreResult<Vec<SessionId>>>,
-    },
-    RecordBootstrapChunk {
-        fingerprint: String,
-        chunk_index: u32,
-        pages_json: String,
-        rationale: String,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    LoadBootstrapProgress {
-        fingerprint: String,
-        reply: oneshot::Sender<StoreResult<Vec<ops::BootstrapChunkRecord>>>,
-    },
-    ClearBootstrapProgress {
-        fingerprint: String,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    UpsertPage {
-        page: NewPage,
-        reply: oneshot::Sender<StoreResult<PageId>>,
-    },
-    UpsertPageBatch {
-        pages: Vec<NewPage>,
-        reply: oneshot::Sender<StoreResult<Vec<PageId>>>,
-    },
-    DeletePage {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        path: PagePath,
-        /// Authenticated operator recorded in the `audit_log` row (NULL when
-        /// single-user / unauthenticated).
-        author_id: Option<sessionmunch_core::UserId>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    DeletePageIfLatest {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        path: PagePath,
-        expected_latest_id: PageId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    BeginSession {
-        session: NewSession,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    BeginSessionWithProvenance {
-        session: NewSession,
-        provenance: SessionProvenance,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    AppendSessionEvents {
-        session_id: SessionId,
-        events: Vec<NewSessionEvent>,
-        reply: oneshot::Sender<StoreResult<usize>>,
-    },
-    ReplaceSummaryJobs {
-        session_id: SessionId,
-        jobs: Vec<(String, String, String)>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    SaveSummaryJob {
-        session_id: SessionId,
-        job: (String, String, String),
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    UpdateSessionProvenance {
-        session_id: SessionId,
-        provenance: SessionProvenance,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    EndSession {
-        session_id: SessionId,
-        summary_page_id: Option<PageId>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    EndSessionWithHandoff {
-        session_id: SessionId,
-        summary_page_id: Option<PageId>,
-        handoff: NewHandoff,
-        reply: oneshot::Sender<StoreResult<HandoffId>>,
-    },
-    EndLifecycleOnlySession {
-        session_id: SessionId,
-        reply: oneshot::Sender<StoreResult<LifecycleOnlyEndOutcome>>,
-    },
-    SweepHollowProjects {
-        min_age_days: u32,
-        reply: oneshot::Sender<StoreResult<Vec<String>>>,
-    },
-    InsertObservation {
-        obs: NewObservation,
-        reply: oneshot::Sender<StoreResult<ObservationId>>,
-    },
-    InsertObservationIngest {
-        obs: NewObservation,
-        ingest_key: String,
-        reply: oneshot::Sender<StoreResult<IngestObservationOutcome>>,
-    },
-    AdmitHookSessionEvent {
-        session: NewSession,
-        obs: NewObservation,
-        owner_filter: OwnerFilter,
-        ingest_key: Option<String>,
-        machine_id: Option<String>,
-        captured_at: Option<i64>,
-        reply: oneshot::Sender<StoreResult<HookSessionAdmission>>,
-    },
-    EndAdmittedSession {
-        admitted: AdmittedSession,
-        summary_page_id: Option<PageId>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    EndAdmittedSessionWithHandoff {
-        admitted: AdmittedSession,
-        summary_page_id: Option<PageId>,
-        handoff: NewHandoff,
-        reply: oneshot::Sender<StoreResult<HandoffId>>,
-    },
-    EndAdmittedLifecycleOnlySession {
-        admitted: AdmittedSession,
-        reply: oneshot::Sender<StoreResult<LifecycleOnlyEndOutcome>>,
-    },
-    CompleteObservationIngest {
-        project_id: ProjectId,
-        ingest_key: String,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    CompleteObservationIngestIfClaimed {
-        project_id: ProjectId,
-        ingest_key: String,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    EnqueueSessionConsolidation {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        session_id: SessionId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    ClaimSessionConsolidation {
-        now: i64,
-        stale_before: i64,
-        reply: oneshot::Sender<StoreResult<Option<SessionConsolidationJob>>>,
-    },
-    CompleteSessionConsolidation {
-        job: SessionConsolidationJob,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    FailSessionConsolidation {
-        job: SessionConsolidationJob,
-        error: String,
-        retry_at: Option<i64>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    ReleaseSessionConsolidation {
-        job: SessionConsolidationJob,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    InsertHandoff {
-        handoff: NewHandoff,
-        reply: oneshot::Sender<StoreResult<HandoffId>>,
-    },
-    AcceptHandoff {
-        acceptance: HandoffAcceptance,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    /// Expire every open handoff in one scope (#513). See
-    /// [`ops::expire_open_handoffs`] for why this ignores the automatic
-    /// sweep's exemptions.
-    ExpireOpenHandoffs {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        owner_filter: OwnerFilter,
-        older_than_us: Option<i64>,
-        author_id: Option<sessionmunch_core::UserId>,
-        reply: oneshot::Sender<StoreResult<u64>>,
-    },
-    /// Record that an embed attempt produced no embedding (#528).
-    RecordEmbedFailure {
-        page_id: PageId,
-        outcome: crate::ops::EmbedOutcome,
-        detail: Option<String>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    CancelHandoff {
-        handoff_id: HandoffId,
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        owner_filter: OwnerFilter,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    /// Retro-fit sessions + observations to per-cwd projects and graveyard
-    /// mash-up pages. Executed in one transaction for atomicity.
-    Reorg {
-        /// Workspace whose legacy mash-up pages and sessions are being reorged.
-        workspace_id: WorkspaceId,
-        /// Each entry is `(session_id, new_project_id)`.
-        plan: Vec<(SessionId, ProjectId)>,
-        reply: oneshot::Sender<StoreResult<ReorgSummary>>,
-    },
-    BumpAccess {
-        page_ids: Vec<PageId>,
-        actor: Option<IdentityKey>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    BumpClientActivity {
-        /// `(client, utc_day, reads_delta, writes_delta)` buckets.
-        entries: Vec<(String, i64, u32, u32)>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    /// Rebuild the section/passage index for all latest pages in a
-    /// scope, processing in bounded batches.
-    BackfillSections {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        batch_size: usize,
-        reply: oneshot::Sender<StoreResult<u64>>,
-    },
-    RecordPageFeedback {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        path: PagePath,
-        kind: sessionmunch_core::FeedbackKind,
-        reason: Option<String>,
-        author_id: Option<sessionmunch_core::UserId>,
-        params: crate::decay::DecayParams,
-        reply: oneshot::Sender<StoreResult<Option<(PageId, f64)>>>,
-    },
-    SoftDeleteForDecayIfLatest {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        path: PagePath,
-        expected_latest_id: PageId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    HardDeleteDecayedPageChain {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        path: PagePath,
-        tombstone_id: PageId,
-        expected_latest_id: Option<PageId>,
-        cutoff_us: i64,
-        reply: oneshot::Sender<StoreResult<usize>>,
-    },
-    PruneConsolidatedObservations {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        cutoff_us: i64,
-        batch: usize,
-        reply: oneshot::Sender<StoreResult<ObservationPruneOutcome>>,
-    },
-    HealCatchAllRepoPaths {
-        home: Option<String>,
-        reply: oneshot::Sender<StoreResult<u64>>,
-    },
-    StoreEmbedding {
-        page_id: PageId,
-        vector_bytes: Vec<u8>,
-        provider: String,
-        model: String,
-        dim: u32,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    StoreEmbeddingBatch {
-        embeddings: Vec<EmbeddingWrite>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    StoreAbstractEmbeddingBatch {
-        embeddings: Vec<EmbeddingWrite>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    StorePassageEmbeddingBatch {
-        embeddings: Vec<PassageEmbeddingWrite>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    DeleteAbstractEmbedding {
-        page_id: PageId,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    DeleteStalePageEmbeddings {
-        workspace_id: WorkspaceId,
-        project_id: Option<ProjectId>,
-        provider: String,
-        model: String,
-        dim: u32,
-        reply: oneshot::Sender<StoreResult<u64>>,
-    },
-    /// Delete a project's rows (pages, sessions, observations, handoffs,
-    /// embeddings) in one transaction. Returns the paths of every page file
-    /// that must be removed from disk by the caller.
-    ///
-    /// A logical delete unless `compaction` is [`ops::Compaction::Reclaim`]:
-    /// freed bytes stay in the file until it is rewritten.
-    PurgeProject {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        /// Human-readable `workspace/project` label forwarded into the summary.
-        label: String,
-        /// Authenticated operator recorded in the `audit_log` row (NULL when
-        /// single-user / unauthenticated).
-        author_id: Option<sessionmunch_core::UserId>,
-        /// Purge even when a managed workstream still holds a live run lease.
-        force: bool,
-        /// Whether to reclaim the freed bytes afterwards (`VACUUM`).
-        compaction: crate::ops::Compaction,
-        reply: oneshot::Sender<StoreResult<PurgeSummary>>,
-    },
-    /// Delete one session and everything derived from it, inside a single
-    /// `(workspace, project)` scope. See [`ops::purge_session`].
-    PurgeSession {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        session_id: SessionId,
-        /// Authenticated operator recorded in the `audit_log` row.
-        author_id: Option<sessionmunch_core::UserId>,
-        /// Whether to reclaim the freed bytes afterwards (`VACUUM`).
-        compaction: crate::ops::Compaction,
-        reply: oneshot::Sender<StoreResult<crate::ops::PurgeSessionSummary>>,
-    },
-    /// Reclaim free pages on demand: rebuild the FTS indexes and `VACUUM`,
-    /// deleting nothing. See [`ops::compact`].
-    Compact {
-        reply: oneshot::Sender<StoreResult<crate::ops::CompactSummary>>,
-    },
-    /// Delete a workspace row (its `workspace_id` FKs cascade projects/pages/
-    /// sessions/…). Refused when non-empty unless `force`.
-    DeleteWorkspace {
-        workspace_id: WorkspaceId,
-        force: bool,
-        /// Whether to reclaim the freed bytes afterwards (`VACUUM`).
-        compaction: crate::ops::Compaction,
-        reply: oneshot::Sender<StoreResult<DeleteWorkspaceSummary>>,
-    },
-    /// Rename a workspace's `name` column (UUID-keyed dir doesn't move).
-    RenameWorkspace {
-        workspace_id: WorkspaceId,
-        new_name: String,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    /// Re-stamp a project's `workspace_id` across every domain table in one
-    /// transaction, keeping the same `project_id` (a lossless cross-workspace
-    /// "true move"). The caller renames the on-disk dir and ensures the
-    /// destination workspace row exists first.
-    MoveProjectWorkspace {
-        project_id: ProjectId,
-        from_workspace: WorkspaceId,
-        to_workspace: WorkspaceId,
-        reply: oneshot::Sender<StoreResult<MoveSummary>>,
-    },
-    /// Re-stamp one session and its dependent rows (observations, handoffs,
-    /// consolidation jobs, auto-improve runs and claim, session page) into
-    /// another scope in one transaction. `commit = false` rolls back after
-    /// counting so the reply is an exact dry run.
-    MoveSession {
-        session_id: SessionId,
-        target_workspace: WorkspaceId,
-        target_project: ProjectId,
-        pages: PagesMode,
-        author_id: Option<UserId>,
-        commit: bool,
-        reply: oneshot::Sender<StoreResult<MoveSessionSummary>>,
-    },
-    /// Rename a project's `name` column without moving any files (the wiki
-    /// is flat on disk). Fails with [`crate::error::StoreError::ProjectNameTaken`]
-    /// when `new_name` is already used in the same workspace.
-    RenameProject {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        new_name: String,
-        /// Authenticated operator recorded in the `audit_log` row (NULL when
-        /// single-user / unauthenticated).
-        author_id: Option<sessionmunch_core::UserId>,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    /// One-shot in-place OKF conformance of every latest page row.
-    OkfMigrateLatestPages {
-        reply: oneshot::Sender<StoreResult<Vec<ops::OkfMigratedPage>>>,
-    },
-    /// Read-only count of latest rows still lacking OKF conformance.
-    OkfNonconformantCount {
-        reply: oneshot::Sender<StoreResult<u64>>,
-    },
-    /// Record a completed cross-session ("experience") pass for a scope.
-    MarkExperiencePassRun {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    /// Record a successfully-applied wiki-structure migration.
-    InsertWikiMigration {
-        name: String,
-        /// Unix microseconds UTC.
-        applied_at: i64,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    BootstrapRoot {
-        username: String,
-        name: Option<String>,
-        email: Option<String>,
-        password_hash: String,
-        reply: oneshot::Sender<StoreResult<UserId>>,
-    },
-    RecoverRoot {
-        username: String,
-        name: Option<String>,
-        email: Option<String>,
-        password_hash: String,
-        reply: oneshot::Sender<StoreResult<UserId>>,
-    },
-    CreateUser {
-        new_user: NewUser,
-        token_hash: [u8; TOKEN_HASH_LEN],
-        reply: oneshot::Sender<StoreResult<UserId>>,
-    },
-    RotateUserToken {
-        user_id: UserId,
-        token_hash: [u8; TOKEN_HASH_LEN],
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    ExpireUserToken {
-        user_id: UserId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    ReviveUserToken {
-        user_id: UserId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    CreateHumanUser {
-        new_user: NewUser,
-        role: UserRole,
-        password_hash: Option<String>,
-        must_change_password: bool,
-        reply: oneshot::Sender<StoreResult<UserId>>,
-    },
-    ResetHumanPassword {
-        user_id: UserId,
-        password_hash: String,
-        must_change_password: bool,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    SetUserDisabled {
-        user_id: UserId,
-        disabled: bool,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    PatchUser {
-        user_id: UserId,
-        name: Option<Option<String>>,
-        email: Option<Option<String>>,
-        role: Option<UserRole>,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    ChangePassword {
-        user_id: UserId,
-        expected_password_hash: String,
-        new_password_hash: String,
-        session_id: Uuid,
-        new_session_hash: [u8; TOKEN_HASH_LEN],
-        new_csrf_hash: [u8; TOKEN_HASH_LEN],
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    IssueWebSession {
-        user_id: UserId,
-        expected_password_hash: String,
-        expected_role: UserRole,
-        expected_must_change: bool,
-        session_hash: [u8; TOKEN_HASH_LEN],
-        csrf_hash: [u8; TOKEN_HASH_LEN],
-        reply: oneshot::Sender<StoreResult<WebSession>>,
-    },
-    RevokeWebSession {
-        session_hash: [u8; TOKEN_HASH_LEN],
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    TouchWebSession {
-        session_id: Uuid,
-        last_used_at: i64,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    CreateApiCredential {
-        id: ApiCredentialId,
-        user_id: UserId,
-        label: String,
-        token_hash: [u8; TOKEN_HASH_LEN],
-        preview: Option<String>,
-        reply: oneshot::Sender<StoreResult<ApiCredentialId>>,
-    },
-    RotateApiCredential {
-        id: ApiCredentialId,
-        new_token_hash: [u8; TOKEN_HASH_LEN],
-        preview: Option<String>,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    RevokeApiCredential {
-        id: ApiCredentialId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    TouchApiCredential {
-        id: ApiCredentialId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    TouchUserLastSeen {
-        user_id: UserId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    StageAutoImproveRun {
-        input: StageAutoImproveRun,
-        reply: oneshot::Sender<StoreResult<StagedAutoImproveRun>>,
-    },
-    StageAutoImproveRunForOwner {
-        input: StageAutoImproveRun,
-        owner: Option<IdentityKey>,
-        reply: oneshot::Sender<StoreResult<StagedAutoImproveRunReport>>,
-    },
-    RejectAutoImproveProposal {
-        input: RejectAutoImproveProposal,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    FailAutoImproveProposal {
-        input: FailAutoImproveProposal,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    ApproveAutoImproveProposal {
-        input: ApproveAutoImproveProposal,
-        reply: oneshot::Sender<StoreResult<ApproveAutoImproveProposalResult>>,
-    },
-    EnsureAutoImproveSchedulerState {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    ClaimAutoImproveSchedulerSession {
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        session_id: SessionId,
-        ended_at: i64,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    RecordMaintenanceJobSuccess {
-        job: crate::maintenance::MaintenanceJob,
-        reply: oneshot::Sender<StoreResult<()>>,
-    },
-    PrepareWorkstreamRun {
-        input: PrepareWorkstreamRun,
-        reply: oneshot::Sender<StoreResult<PreparedWorkstreamRun>>,
-    },
-    HeartbeatManagedRun {
-        run_id: ManagedRunId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    CancelManagedRun {
-        run_id: ManagedRunId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    LinkManagedRunSession {
-        run_id: ManagedRunId,
-        agent: AgentKind,
-        native_session_id: String,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    AcceptManagedRunContext {
-        run_id: ManagedRunId,
-        reply: oneshot::Sender<StoreResult<bool>>,
-    },
-    AcceptStartupContext {
-        handoff: Option<HandoffAcceptance>,
-        managed_run_id: Option<ManagedRunId>,
-        receiving_session: Option<NewSession>,
-        reply: oneshot::Sender<StoreResult<StartupContextAcceptance>>,
-    },
-    FinishWorkstreamRun {
-        input: FinishWorkstreamRun,
-        reply: oneshot::Sender<StoreResult<FinishedWorkstreamRun>>,
-    },
-    RenameWorkstream {
-        input: RenameWorkstream,
-        reply: oneshot::Sender<StoreResult<RenamedWorkstream>>,
-    },
+/// One write, run on the writer thread with exclusive use of the connection.
+type Write = Box<dyn FnOnce(&mut Connection) + Send>;
+
+enum WriteCmd {
+    Run(Write),
     Shutdown,
 }
 
@@ -683,7 +74,7 @@ impl WriterHandle {
         let (tx, rx) = mpsc::channel(1024);
         let handle = thread::Builder::new()
             .name("sessionmunch-writer".into())
-            .spawn(move || worker_loop(conn, rx))
+            .spawn(move || writer_loop(conn, rx))
             .expect("spawn writer thread");
 
         Self {
@@ -703,13 +94,11 @@ impl WriterHandle {
         &self,
         name: impl Into<String>,
     ) -> StoreResult<WorkspaceId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::GetOrCreateWorkspace {
-            name: name.into(),
-            reply: tx,
+        let name = name.into();
+        self.run("get_or_create_workspace", move |conn| {
+            ops::get_or_create_workspace(conn, &name)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Resolve a project by `(workspace_id, name)`, creating it atomically
@@ -724,15 +113,11 @@ impl WriterHandle {
         name: impl Into<String>,
         repo_path: Option<String>,
     ) -> StoreResult<ProjectId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::GetOrCreateProject {
-            workspace_id,
-            name: name.into(),
-            repo_path,
-            reply: tx,
+        let name = name.into();
+        self.run("get_or_create_project", move |conn| {
+            ops::get_or_create_project(conn, &workspace_id, &name, repo_path.as_deref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Assert that a project still belongs to the supplied workspace.
@@ -746,14 +131,10 @@ impl WriterHandle {
         workspace_id: WorkspaceId,
         project_id: ProjectId,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EnsureProjectWorkspace {
-            workspace_id,
-            project_id,
-            reply: tx,
+        self.run("ensure_project_workspace", move |conn| {
+            ops::ensure_project_workspace(conn, &workspace_id, &project_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Insert a workspace with an **explicit id** (idempotent). Used by
@@ -767,14 +148,11 @@ impl WriterHandle {
         id: WorkspaceId,
         name: impl Into<String>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EnsureWorkspaceWithId {
-            id,
-            name: name.into(),
-            reply: tx,
+        let name = name.into();
+        self.run("ensure_workspace_with_id", move |conn| {
+            ops::ensure_workspace_with_id(conn, id, &name)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Insert a project with an **explicit id** under `workspace_id`
@@ -789,16 +167,11 @@ impl WriterHandle {
         name: impl Into<String>,
         repo_path: Option<String>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EnsureProjectWithId {
-            id,
-            workspace_id,
-            name: name.into(),
-            repo_path,
-            reply: tx,
+        let name = name.into();
+        self.run("ensure_project_with_id", move |conn| {
+            ops::ensure_project_with_id(conn, id, workspace_id, &name, repo_path.as_deref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Whether the scope was purged by `purge_project` / `delete_workspace` and
@@ -811,14 +184,10 @@ impl WriterHandle {
         workspace_id: WorkspaceId,
         project_id: ProjectId,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ScopeIsPurged {
-            workspace_id,
-            project_id,
-            reply: tx,
+        self.run("scope_is_purged", move |conn| {
+            ops::scope_is_purged(conn, &workspace_id, &project_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Session ids tombstoned by `purge_session` in this scope. The wiki
@@ -834,14 +203,10 @@ impl WriterHandle {
         workspace_id: WorkspaceId,
         project_id: ProjectId,
     ) -> StoreResult<Vec<SessionId>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::PurgedSessionIds {
-            workspace_id,
-            project_id,
-            reply: tx,
+        self.run("purged_session_ids", move |conn| {
+            ops::purged_session_ids(conn, &workspace_id, &project_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Durably record one completed bootstrap chunk's output, keyed by a
@@ -857,16 +222,10 @@ impl WriterHandle {
         pages_json: String,
         rationale: String,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RecordBootstrapChunk {
-            fingerprint,
-            chunk_index,
-            pages_json,
-            rationale,
-            reply: tx,
+        self.run("record_bootstrap_chunk", move |conn| {
+            ops::record_bootstrap_chunk(conn, &fingerprint, chunk_index, &pages_json, &rationale)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Load every recorded chunk for `fingerprint`, ordered by chunk index.
@@ -878,13 +237,10 @@ impl WriterHandle {
         &self,
         fingerprint: String,
     ) -> StoreResult<Vec<ops::BootstrapChunkRecord>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::LoadBootstrapProgress {
-            fingerprint,
-            reply: tx,
+        self.run("load_bootstrap_progress", move |conn| {
+            ops::load_bootstrap_progress(conn, &fingerprint)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Delete every recorded chunk for `fingerprint`. Call once a bootstrap
@@ -893,13 +249,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] or propagates SQL errors.
     pub async fn clear_bootstrap_progress(&self, fingerprint: String) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ClearBootstrapProgress {
-            fingerprint,
-            reply: tx,
+        self.run("clear_bootstrap_progress", move |conn| {
+            ops::clear_bootstrap_progress(conn, &fingerprint)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Begin a session (idempotent on the supplied id).
@@ -907,10 +260,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] or propagates SQL errors.
     pub async fn begin_session(&self, session: NewSession) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::BeginSession { session, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("begin_session", move |conn| {
+            ops::begin_session(conn, &session)
+        })
+        .await
     }
 
     /// Begin a session with promoted provenance written best-effort.
@@ -925,14 +278,10 @@ impl WriterHandle {
         session: NewSession,
         provenance: SessionProvenance,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::BeginSessionWithProvenance {
-            session,
-            provenance,
-            reply: tx,
+        self.run("begin_session_with_provenance", move |conn| {
+            crate::session_events::begin_session_with_provenance(conn, &session, &provenance)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Replace the cached AI summary-job answers of one session with `jobs`
@@ -945,14 +294,10 @@ impl WriterHandle {
         session_id: SessionId,
         jobs: Vec<(String, String, String)>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ReplaceSummaryJobs {
-            session_id,
-            jobs,
-            reply: tx,
+        self.run("replace_session_summary_jobs", move |conn| {
+            crate::session_events::replace_summary_jobs(conn, &session_id, &jobs)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Save one accepted AI summary-job answer (`(job_id, model,
@@ -966,14 +311,10 @@ impl WriterHandle {
         session_id: SessionId,
         job: (String, String, String),
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::SaveSummaryJob {
-            session_id,
-            job,
-            reply: tx,
+        self.run("save_session_summary_job", move |conn| {
+            crate::session_events::save_summary_job(conn, &session_id, &job)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Append promoted session-owned events idempotently (by stable
@@ -986,14 +327,10 @@ impl WriterHandle {
         session_id: SessionId,
         events: Vec<NewSessionEvent>,
     ) -> StoreResult<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::AppendSessionEvents {
-            session_id,
-            events,
-            reply: tx,
+        self.run("append_session_events", move |conn| {
+            crate::session_events::append_session_events(conn, &session_id, &events)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Best-effort fill of a session's provenance columns, returning whether
@@ -1006,14 +343,10 @@ impl WriterHandle {
         session_id: SessionId,
         provenance: SessionProvenance,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::UpdateSessionProvenance {
-            session_id,
-            provenance,
-            reply: tx,
+        self.run("update_session_provenance", move |conn| {
+            crate::session_events::update_session_provenance(conn, &session_id, &provenance)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Mark a session ended, optionally linking its summary page, and persist
@@ -1026,14 +359,10 @@ impl WriterHandle {
         session_id: SessionId,
         summary_page_id: Option<PageId>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EndSession {
-            session_id,
-            summary_page_id,
-            reply: tx,
+        self.run("end_session", move |conn| {
+            ops::end_session(conn, &session_id, summary_page_id.as_ref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Atomically end a session and insert its automatic handoff.
@@ -1046,15 +375,10 @@ impl WriterHandle {
         summary_page_id: Option<PageId>,
         handoff: NewHandoff,
     ) -> StoreResult<HandoffId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EndSessionWithHandoff {
-            session_id,
-            summary_page_id,
-            handoff,
-            reply: tx,
+        self.run("end_session_with_handoff", move |conn| {
+            ops::end_session_with_handoff(conn, &session_id, summary_page_id.as_ref(), &handoff)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Atomically end a lifecycle-only session and reopen the handoff claimed
@@ -1066,13 +390,10 @@ impl WriterHandle {
         &self,
         session_id: SessionId,
     ) -> StoreResult<LifecycleOnlyEndOutcome> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EndLifecycleOnlySession {
-            session_id,
-            reply: tx,
+        self.run("end_lifecycle_only_session", move |conn| {
+            ops::end_lifecycle_only_session(conn, &session_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Delete hollow project rows (no data of any kind) older than
@@ -1082,13 +403,10 @@ impl WriterHandle {
     /// # Errors
     /// Propagates store failures.
     pub async fn sweep_hollow_projects(&self, min_age_days: u32) -> StoreResult<Vec<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::SweepHollowProjects {
-            min_age_days,
-            reply: tx,
+        self.run("sweep_hollow_projects", move |conn| {
+            ops::sweep_hollow_projects(conn, min_age_days)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Append an observation row.
@@ -1104,13 +422,11 @@ impl WriterHandle {
         &self,
         obs: Sanitized<NewObservation>,
     ) -> StoreResult<ObservationId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::InsertObservation {
-            obs: obs.into_inner(),
-            reply: tx,
+        let obs = obs.into_inner();
+        self.run("insert_observation", move |conn| {
+            ops::insert_observation(conn, &obs)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Claim a keyed hook event and append its observation atomically.
@@ -1127,14 +443,10 @@ impl WriterHandle {
         ingest_key: String,
     ) -> StoreResult<IngestObservationOutcome> {
         let obs = obs.into_inner();
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::InsertObservationIngest {
-            obs,
-            ingest_key,
-            reply: tx,
+        self.run("insert_observation_ingest", move |conn| {
+            ops::insert_observation_keyed(conn, &obs, &ingest_key)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Atomically validate/admit a hook session and insert its observation.
@@ -1149,18 +461,19 @@ impl WriterHandle {
         machine_id: Option<String>,
         captured_at: Option<i64>,
     ) -> StoreResult<HookSessionAdmission> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::AdmitHookSessionEvent {
-            session,
-            obs: obs.into_inner(),
-            owner_filter,
-            ingest_key,
-            machine_id,
-            captured_at,
-            reply: tx,
+        let obs = obs.into_inner();
+        self.run("admit_hook_session_event", move |conn| {
+            ops::admit_hook_session_event_at(
+                conn,
+                &session,
+                &obs,
+                &owner_filter,
+                ingest_key.as_deref(),
+                machine_id.as_deref(),
+                captured_at,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Guarded hook end.
@@ -1169,14 +482,10 @@ impl WriterHandle {
         admitted: AdmittedSession,
         summary_page_id: Option<PageId>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EndAdmittedSession {
-            admitted,
-            summary_page_id,
-            reply: tx,
+        self.run("end_admitted_session", move |conn| {
+            ops::end_admitted_session(conn, &admitted, summary_page_id.as_ref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Guarded hook end plus automatic handoff.
@@ -1186,15 +495,15 @@ impl WriterHandle {
         summary_page_id: Option<PageId>,
         handoff: NewHandoff,
     ) -> StoreResult<HandoffId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EndAdmittedSessionWithHandoff {
-            admitted,
-            summary_page_id,
-            handoff,
-            reply: tx,
+        self.run("end_admitted_session_with_handoff", move |conn| {
+            ops::end_admitted_session_with_handoff(
+                conn,
+                &admitted,
+                summary_page_id.as_ref(),
+                &handoff,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Guarded hook lifecycle-only end.
@@ -1202,13 +511,10 @@ impl WriterHandle {
         &self,
         admitted: AdmittedSession,
     ) -> StoreResult<LifecycleOnlyEndOutcome> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EndAdmittedLifecycleOnlySession {
-            admitted,
-            reply: tx,
+        self.run("end_admitted_lifecycle_only_session", move |conn| {
+            ops::end_admitted_lifecycle_only_session(conn, &admitted)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Mark a keyed hook event complete after all downstream effects finish.
@@ -1220,14 +526,10 @@ impl WriterHandle {
         project_id: ProjectId,
         ingest_key: String,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CompleteObservationIngest {
-            project_id,
-            ingest_key,
-            reply: tx,
+        self.run("complete_observation_ingest", move |conn| {
+            ops::complete_observation_ingest(conn, &project_id, &ingest_key)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Mark a keyed hook event complete if its observation claim exists.
@@ -1238,14 +540,10 @@ impl WriterHandle {
         project_id: ProjectId,
         ingest_key: String,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CompleteObservationIngestIfClaimed {
-            project_id,
-            ingest_key,
-            reply: tx,
+        self.run("complete_observation_ingest_if_claimed", move |conn| {
+            ops::complete_observation_ingest_if_claimed(conn, &project_id, &ingest_key)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Persist one opt-in SessionEnd consolidation job for the current
@@ -1256,15 +554,10 @@ impl WriterHandle {
         project_id: ProjectId,
         session_id: SessionId,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EnqueueSessionConsolidation {
-            workspace_id,
-            project_id,
-            session_id,
-            reply: tx,
+        self.run("enqueue_session_consolidation", move |conn| {
+            crate::session_consolidation::enqueue(conn, workspace_id, project_id, session_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Atomically claim the oldest due SessionEnd consolidation job.
@@ -1273,14 +566,10 @@ impl WriterHandle {
         now: i64,
         stale_before: i64,
     ) -> StoreResult<Option<SessionConsolidationJob>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ClaimSessionConsolidation {
-            now,
-            stale_before,
-            reply: tx,
+        self.run("claim_session_consolidation", move |conn| {
+            crate::session_consolidation::claim_next(conn, now, stale_before)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Mark a claimed SessionEnd consolidation job complete.
@@ -1288,10 +577,10 @@ impl WriterHandle {
         &self,
         job: SessionConsolidationJob,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CompleteSessionConsolidation { job, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("complete_session_consolidation", move |conn| {
+            crate::session_consolidation::complete(conn, &job)
+        })
+        .await
     }
 
     /// Record a failed SessionEnd consolidation attempt.
@@ -1301,15 +590,10 @@ impl WriterHandle {
         error: String,
         retry_at: Option<i64>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::FailSessionConsolidation {
-            job,
-            error,
-            retry_at,
-            reply: tx,
+        self.run("fail_session_consolidation", move |conn| {
+            crate::session_consolidation::fail(conn, &job, &error, retry_at)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Return an in-flight SessionEnd consolidation job to the durable queue.
@@ -1317,10 +601,10 @@ impl WriterHandle {
         &self,
         job: SessionConsolidationJob,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ReleaseSessionConsolidation { job, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("release_session_consolidation", move |conn| {
+            crate::session_consolidation::release(conn, &job)
+        })
+        .await
     }
 
     /// Insert a new handoff in `open` state.
@@ -1328,10 +612,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] or propagates SQL errors.
     pub async fn insert_handoff(&self, handoff: NewHandoff) -> StoreResult<HandoffId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::InsertHandoff { handoff, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("insert_handoff", move |conn| {
+            ops::insert_handoff(conn, &handoff)
+        })
+        .await
     }
 
     /// Mark a handoff accepted by the given agent / session.
@@ -1345,13 +629,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] or propagates SQL errors.
     pub async fn accept_handoff(&self, acceptance: HandoffAcceptance) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::AcceptHandoff {
-            acceptance,
-            reply: tx,
+        self.run("accept_handoff", move |conn| {
+            ops::accept_handoff(conn, &acceptance)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Expire every open handoff in one scope, optionally only those older
@@ -1372,17 +653,17 @@ impl WriterHandle {
         older_than_us: Option<i64>,
         author_id: Option<sessionmunch_core::UserId>,
     ) -> StoreResult<u64> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ExpireOpenHandoffs {
-            workspace_id,
-            project_id,
-            owner_filter,
-            older_than_us,
-            author_id,
-            reply: tx,
+        self.run("expire_open_handoffs", move |conn| {
+            ops::expire_open_handoffs(
+                conn,
+                &workspace_id,
+                &project_id,
+                &owner_filter,
+                older_than_us,
+                author_id,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Record that an embed attempt on `page_id` did not produce an
@@ -1400,15 +681,10 @@ impl WriterHandle {
         outcome: crate::ops::EmbedOutcome,
         detail: Option<String>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RecordEmbedFailure {
-            page_id,
-            outcome,
-            detail,
-            reply: tx,
+        self.run("record_embed_failure", move |conn| {
+            ops::record_embed_failure(conn, &page_id, outcome, detail.as_deref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Mark an open handoff expired so it will no longer be consumed.
@@ -1426,16 +702,10 @@ impl WriterHandle {
         project_id: ProjectId,
         owner_filter: OwnerFilter,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CancelHandoff {
-            handoff_id,
-            workspace_id,
-            project_id,
-            owner_filter,
-            reply: tx,
+        self.run("cancel_handoff", move |conn| {
+            ops::cancel_handoff(conn, &handoff_id, &workspace_id, &project_id, &owner_filter)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Store (or replace) the embedding for one page (M9).
@@ -1450,17 +720,10 @@ impl WriterHandle {
         model: String,
         dim: u32,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::StoreEmbedding {
-            page_id,
-            vector_bytes,
-            provider,
-            model,
-            dim,
-            reply: tx,
+        self.run("store_embedding", move |conn| {
+            ops::store_embedding(conn, &page_id, &vector_bytes, &provider, &model, dim)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Store or replace a batch of embeddings in one SQLite transaction.
@@ -1468,13 +731,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] or propagates SQL errors.
     pub async fn store_embeddings(&self, embeddings: Vec<EmbeddingWrite>) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::StoreEmbeddingBatch {
-            embeddings,
-            reply: tx,
+        self.run("store_embeddings", move |conn| {
+            ops::store_embeddings(conn, &embeddings)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Store or replace a batch of L0 abstract embeddings
@@ -1486,13 +746,10 @@ impl WriterHandle {
         &self,
         embeddings: Vec<EmbeddingWrite>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::StoreAbstractEmbeddingBatch {
-            embeddings,
-            reply: tx,
+        self.run("store_abstract_embeddings", move |conn| {
+            ops::store_abstract_embeddings(conn, &embeddings)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Store or replace a batch of passage embeddings in one SQLite transaction.
@@ -1503,13 +760,10 @@ impl WriterHandle {
         &self,
         embeddings: Vec<PassageEmbeddingWrite>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::StorePassageEmbeddingBatch {
-            embeddings,
-            reply: tx,
+        self.run("store_passage_embeddings", move |conn| {
+            ops::store_passage_embeddings(conn, &embeddings)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Remove a page's L0 abstract embedding row (`page_abstract_embeddings`),
@@ -1520,10 +774,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] or propagates SQL errors.
     pub async fn delete_abstract_embedding(&self, page_id: PageId) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::DeleteAbstractEmbedding { page_id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("delete_abstract_embedding", move |conn| {
+            ops::delete_abstract_embedding(conn, &page_id)
+        })
+        .await
     }
 
     /// Remove embedding rows in a workspace/project scope whose triple does not match the configured provider/model/dim.
@@ -1540,17 +794,17 @@ impl WriterHandle {
         model: String,
         dim: u32,
     ) -> StoreResult<u64> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::DeleteStalePageEmbeddings {
-            workspace_id,
-            project_id,
-            provider,
-            model,
-            dim,
-            reply: tx,
+        self.run("delete_stale_page_embeddings", move |conn| {
+            ops::delete_stale_page_embeddings(
+                conn,
+                &workspace_id,
+                project_id.as_ref(),
+                &provider,
+                &model,
+                dim,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Bump access counters for a set of pages (M8 reinforcement term).
@@ -1571,14 +825,10 @@ impl WriterHandle {
         page_ids: Vec<PageId>,
         actor: Option<IdentityKey>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::BumpAccess {
-            page_ids,
-            actor,
-            reply: tx,
+        self.run("bump_access_for_pages", move |conn| {
+            ops::bump_access_for_pages_for_actor(conn, &page_ids, actor.as_ref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Fold buffered per-client MCP tool-call counts into their
@@ -1593,10 +843,10 @@ impl WriterHandle {
         &self,
         entries: Vec<(String, i64, u32, u32)>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::BumpClientActivity { entries, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("bump_client_activity", move |conn| {
+            ops::bump_client_activity(conn, &entries)
+        })
+        .await
     }
 
     /// Rebuild the section/passage index for all latest pages in a
@@ -1610,15 +860,10 @@ impl WriterHandle {
         project_id: ProjectId,
         batch_size: usize,
     ) -> StoreResult<u64> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::BackfillSections {
-            workspace_id,
-            project_id,
-            batch_size,
-            reply: tx,
+        self.run("backfill_sections", move |conn| {
+            ops::backfill_sections(conn, &workspace_id, &project_id, batch_size)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Record one explicit feedback signal for a page and update its
@@ -1638,19 +883,19 @@ impl WriterHandle {
         author_id: Option<sessionmunch_core::UserId>,
         params: crate::decay::DecayParams,
     ) -> StoreResult<Option<(PageId, f64)>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RecordPageFeedback {
-            workspace_id,
-            project_id,
-            path,
-            kind,
-            reason,
-            author_id,
-            params,
-            reply: tx,
+        self.run("record_page_feedback", move |conn| {
+            ops::record_page_feedback(
+                conn,
+                workspace_id,
+                project_id,
+                &path,
+                kind,
+                reason.as_deref(),
+                author_id,
+                &params,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Tombstone the expected latest page identified by the forget sweep.
@@ -1664,16 +909,16 @@ impl WriterHandle {
         path: PagePath,
         expected_latest_id: PageId,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::SoftDeleteForDecayIfLatest {
-            workspace_id,
-            project_id,
-            path,
-            expected_latest_id,
-            reply: tx,
+        self.run("soft_delete_for_decay_if_latest", move |conn| {
+            ops::soft_delete_for_decay_if_latest(
+                conn,
+                workspace_id,
+                project_id,
+                &path,
+                expected_latest_id,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Permanently delete one eligible decay tombstone and its ancestry chain.
@@ -1692,18 +937,18 @@ impl WriterHandle {
         expected_latest_id: Option<PageId>,
         cutoff_us: i64,
     ) -> StoreResult<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::HardDeleteDecayedPageChain {
-            workspace_id,
-            project_id,
-            path,
-            tombstone_id,
-            expected_latest_id,
-            cutoff_us,
-            reply: tx,
+        self.run("hard_delete_decayed_page_chain", move |conn| {
+            ops::hard_delete_decayed_page_chain(
+                conn,
+                workspace_id,
+                project_id,
+                &path,
+                tombstone_id,
+                expected_latest_id,
+                cutoff_us,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Delete one bounded batch of raw observations whose session was already
@@ -1723,16 +968,10 @@ impl WriterHandle {
         cutoff_us: i64,
         batch: usize,
     ) -> StoreResult<ObservationPruneOutcome> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::PruneConsolidatedObservations {
-            workspace_id,
-            project_id,
-            cutoff_us,
-            batch,
-            reply: tx,
+        self.run("prune_consolidated_observations", move |conn| {
+            ops::prune_consolidated_observations(conn, workspace_id, project_id, cutoff_us, batch)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// NULL out catch-all project `repo_path` rows so existing installs
@@ -1743,10 +982,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] or propagates SQL errors.
     pub async fn heal_catch_all_repo_paths(&self, home: Option<String>) -> StoreResult<u64> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::HealCatchAllRepoPaths { home, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("heal_catch_all_repo_paths", move |conn| {
+            ops::heal_catch_all_repo_paths(conn, home.as_deref())
+        })
+        .await
     }
 
     /// Delete a project's rows in one atomic transaction. Logical unless
@@ -1769,18 +1008,19 @@ impl WriterHandle {
         force: bool,
         compaction: crate::ops::Compaction,
     ) -> StoreResult<PurgeSummary> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::PurgeProject {
-            workspace_id,
-            project_id,
-            label: label.into(),
-            author_id,
-            force,
-            compaction,
-            reply: tx,
+        let label = label.into();
+        self.run("purge_project", move |conn| {
+            ops::purge_project(
+                conn,
+                &workspace_id,
+                &project_id,
+                &label,
+                author_id,
+                force,
+                compaction,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Delete one session by id, with everything derived from it, inside a
@@ -1807,17 +1047,17 @@ impl WriterHandle {
         author_id: Option<sessionmunch_core::UserId>,
         compaction: crate::ops::Compaction,
     ) -> StoreResult<crate::ops::PurgeSessionSummary> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::PurgeSession {
-            workspace_id,
-            project_id,
-            session_id,
-            author_id,
-            compaction,
-            reply: tx,
+        self.run("purge_session", move |conn| {
+            ops::purge_session(
+                conn,
+                workspace_id,
+                project_id,
+                session_id,
+                author_id,
+                compaction,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Delete a workspace and, via the `workspace_id` cascade, every project /
@@ -1833,15 +1073,10 @@ impl WriterHandle {
         force: bool,
         compaction: crate::ops::Compaction,
     ) -> StoreResult<DeleteWorkspaceSummary> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::DeleteWorkspace {
-            workspace_id,
-            force,
-            compaction,
-            reply: tx,
+        self.run("delete_workspace", move |conn| {
+            ops::delete_workspace(conn, &workspace_id, force, compaction)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Reclaim free pages on demand, deleting nothing.
@@ -1854,9 +1089,7 @@ impl WriterHandle {
     /// Returns [`StoreError::WriterClosed`] if the actor has shut down, or
     /// propagates the SQL error from the rebuild or `VACUUM`.
     pub async fn compact(&self) -> StoreResult<crate::ops::CompactSummary> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::Compact { reply: tx }).await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("compact", ops::compact).await
     }
 
     /// Rename a workspace (column-only; the on-disk dir is UUID-keyed).
@@ -1869,14 +1102,11 @@ impl WriterHandle {
         workspace_id: WorkspaceId,
         new_name: impl Into<String>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RenameWorkspace {
-            workspace_id,
-            new_name: new_name.into(),
-            reply: tx,
+        let new_name = new_name.into();
+        self.run("rename_workspace", move |conn| {
+            ops::rename_workspace(conn, &workspace_id, &new_name)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Re-stamp a project's `workspace_id` to `to_workspace` across every
@@ -1898,15 +1128,10 @@ impl WriterHandle {
         from_workspace: WorkspaceId,
         to_workspace: WorkspaceId,
     ) -> StoreResult<MoveSummary> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::MoveProjectWorkspace {
-            project_id,
-            from_workspace,
-            to_workspace,
-            reply: tx,
+        self.run("move_project_workspace", move |conn| {
+            ops::move_project_workspace(conn, &project_id, &from_workspace, &to_workspace)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Re-stamp one session, its observations, the handoffs it produced, its
@@ -1935,18 +1160,18 @@ impl WriterHandle {
         author_id: Option<UserId>,
         commit: bool,
     ) -> StoreResult<MoveSessionSummary> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::MoveSession {
-            session_id,
-            target_workspace,
-            target_project,
-            pages,
-            author_id,
-            commit,
-            reply: tx,
+        self.run("move_session", move |conn| {
+            ops::move_session(
+                conn,
+                session_id,
+                target_workspace,
+                target_project,
+                pages,
+                author_id,
+                commit,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Rename a project within its workspace (column-only; no file moves).
@@ -1963,16 +1188,11 @@ impl WriterHandle {
         new_name: impl Into<String>,
         author_id: Option<sessionmunch_core::UserId>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RenameProject {
-            workspace_id,
-            project_id,
-            new_name: new_name.into(),
-            author_id,
-            reply: tx,
+        let new_name = new_name.into();
+        self.run("rename_project", move |conn| {
+            ops::rename_project(conn, &workspace_id, &project_id, &new_name, author_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Conform every latest page row to OKF in place (docs/okf.md);
@@ -1982,10 +1202,10 @@ impl WriterHandle {
     /// Returns [`StoreError::WriterClosed`] if the actor has shut down, or
     /// propagates the SQL error.
     pub async fn okf_migrate_latest_pages(&self) -> StoreResult<Vec<ops::OkfMigratedPage>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::OkfMigrateLatestPages { reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("okf_migrate_latest_pages", move |conn| {
+            ops::okf_migrate_latest_pages(conn)
+        })
+        .await
     }
 
     /// Instantaneous write-queue depth as `(queued, capacity)`. A queue
@@ -2007,14 +1227,10 @@ impl WriterHandle {
         workspace_id: WorkspaceId,
         project_id: ProjectId,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::MarkExperiencePassRun {
-            workspace_id,
-            project_id,
-            reply: tx,
+        self.run("mark_experience_pass_run", move |conn| {
+            crate::auto_improve::mark_experience_pass_run(conn, workspace_id, project_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Count latest page rows still lacking OKF conformance (read-only).
@@ -2023,10 +1239,10 @@ impl WriterHandle {
     /// Returns [`StoreError::WriterClosed`] if the actor has shut down, or
     /// propagates the SQL error.
     pub async fn okf_nonconformant_count(&self) -> StoreResult<u64> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::OkfNonconformantCount { reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("okf_nonconformant_count", move |conn| {
+            ops::okf_nonconformant_latest_pages(conn)
+        })
+        .await
     }
 
     /// Record a wiki-structure migration as successfully applied.
@@ -2039,14 +1255,10 @@ impl WriterHandle {
     /// Returns [`StoreError::WriterClosed`] if the actor has shut down, or
     /// propagates the SQL error.
     pub async fn insert_wiki_migration(&self, name: String, applied_at: i64) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::InsertWikiMigration {
-            name,
-            applied_at,
-            reply: tx,
+        self.run("insert_wiki_migration", move |conn| {
+            ops::insert_wiki_migration(conn, &name, applied_at)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Retro-fit sessions and their observations to per-cwd projects and
@@ -2062,14 +1274,10 @@ impl WriterHandle {
         workspace_id: WorkspaceId,
         plan: Vec<(SessionId, ProjectId)>,
     ) -> StoreResult<ReorgSummary> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::Reorg {
-            workspace_id,
-            plan,
-            reply: tx,
+        self.run("reorg_sessions", move |conn| {
+            ops::reorg_sessions(conn, &workspace_id, &plan)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Upsert a batch of pages atomically (one SQL transaction).
@@ -2078,10 +1286,10 @@ impl WriterHandle {
     /// Returns [`StoreError::WriterClosed`] if the actor has shut down,
     /// or propagates the SQL error from [`ops::upsert_pages_batch`].
     pub async fn upsert_pages_batch(&self, pages: Vec<NewPage>) -> StoreResult<Vec<PageId>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::UpsertPageBatch { pages, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("upsert_pages_batch", move |conn| {
+            ops::upsert_pages_batch(conn, &pages)
+        })
+        .await
     }
 
     /// Upsert a page (creating it or superseding the existing latest
@@ -2091,9 +1299,8 @@ impl WriterHandle {
     /// Returns [`StoreError::WriterClosed`] if the actor has shut down, or
     /// propagates the SQL error from [`ops::upsert_page`].
     pub async fn upsert_page(&self, page: NewPage) -> StoreResult<PageId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::UpsertPage { page, reply: tx }).await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("upsert_page", move |conn| ops::upsert_page(conn, &page))
+            .await
     }
 
     /// Delete every version of a page (by path) from the index. The wiki file
@@ -2111,16 +1318,10 @@ impl WriterHandle {
         path: PagePath,
         author_id: Option<sessionmunch_core::UserId>,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::DeletePage {
-            workspace_id,
-            project_id,
-            path,
-            author_id,
-            reply: tx,
+        self.run("delete_page", move |conn| {
+            ops::delete_page(conn, workspace_id, project_id, &path, author_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Delete every version of `path` only if `expected_latest_id` is still
@@ -2137,16 +1338,17 @@ impl WriterHandle {
         path: PagePath,
         expected_latest_id: PageId,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::DeletePageIfLatest {
-            workspace_id,
-            project_id,
-            path,
-            expected_latest_id,
-            reply: tx,
+        self.run("delete_page_if_latest", move |conn| {
+            ops::delete_page_if_latest(
+                conn,
+                workspace_id,
+                project_id,
+                &path,
+                expected_latest_id,
+                None,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// One-shot root bootstrap. `password_hash` is already Argon2id PHC.
@@ -2160,16 +1362,16 @@ impl WriterHandle {
         email: Option<String>,
         password_hash: String,
     ) -> StoreResult<UserId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::BootstrapRoot {
-            username,
-            name,
-            email,
-            password_hash,
-            reply: tx,
+        self.run("bootstrap_root", move |conn| {
+            users::bootstrap_root(
+                conn,
+                &username,
+                name.as_deref(),
+                email.as_deref(),
+                &password_hash,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Break-glass root reset. Does not touch API credentials.
@@ -2183,16 +1385,16 @@ impl WriterHandle {
         email: Option<String>,
         password_hash: String,
     ) -> StoreResult<UserId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RecoverRoot {
-            username,
-            name,
-            email,
-            password_hash,
-            reply: tx,
+        self.run("recover_root", move |conn| {
+            users::recover_root(
+                conn,
+                &username,
+                name.as_deref(),
+                email.as_deref(),
+                &password_hash,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Insert a token-only compatibility identity.
@@ -2204,14 +1406,10 @@ impl WriterHandle {
         new_user: NewUser,
         token_hash: [u8; TOKEN_HASH_LEN],
     ) -> StoreResult<UserId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CreateUser {
-            new_user,
-            token_hash,
-            reply: tx,
+        self.run("create_user", move |conn| {
+            users::insert_user(conn, &new_user, &token_hash)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Rotate and reactivate a user's deprecated single-token credential.
@@ -2223,14 +1421,10 @@ impl WriterHandle {
         user_id: UserId,
         token_hash: [u8; TOKEN_HASH_LEN],
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RotateUserToken {
-            user_id,
-            token_hash,
-            reply: tx,
+        self.run("rotate_user_token", move |conn| {
+            users::rotate_user_token(conn, user_id, &token_hash)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Revoke a user's deprecated single-token credential.
@@ -2238,10 +1432,10 @@ impl WriterHandle {
     /// # Errors
     /// Writer closed or SQL.
     pub async fn expire_user_token(&self, user_id: UserId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ExpireUserToken { user_id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("expire_user_token", move |conn| {
+            users::expire_user_token(conn, user_id)
+        })
+        .await
     }
 
     /// Reactivate a user's deprecated single-token credential.
@@ -2249,10 +1443,10 @@ impl WriterHandle {
     /// # Errors
     /// Writer closed or SQL.
     pub async fn revive_user_token(&self, user_id: UserId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ReviveUserToken { user_id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("revive_user_token", move |conn| {
+            users::revive_user_token(conn, user_id)
+        })
+        .await
     }
 
     /// Insert a human identity. `new_user` MUST already have been validated.
@@ -2267,16 +1461,16 @@ impl WriterHandle {
         password_hash: Option<String>,
         must_change_password: bool,
     ) -> StoreResult<UserId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CreateHumanUser {
-            new_user,
-            role,
-            password_hash,
-            must_change_password,
-            reply: tx,
+        self.run("create_human_user", move |conn| {
+            users::insert_human_user(
+                conn,
+                &new_user,
+                role,
+                password_hash.as_deref(),
+                must_change_password,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Admin password reset. Revokes web sessions.
@@ -2289,15 +1483,10 @@ impl WriterHandle {
         password_hash: String,
         must_change_password: bool,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ResetHumanPassword {
-            user_id,
-            password_hash,
-            must_change_password,
-            reply: tx,
+        self.run("reset_human_password", move |conn| {
+            users::reset_human_password(conn, user_id, &password_hash, must_change_password)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Enable or disable human login. Disable revokes sessions.
@@ -2305,14 +1494,10 @@ impl WriterHandle {
     /// # Errors
     /// Last recoverable root, writer closed, SQL.
     pub async fn set_user_disabled(&self, user_id: UserId, disabled: bool) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::SetUserDisabled {
-            user_id,
-            disabled,
-            reply: tx,
+        self.run("set_user_disabled", move |conn| {
+            users::set_user_disabled(conn, user_id, disabled)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Patch name/email/role. `Some(None)` clears an optional field.
@@ -2326,16 +1511,10 @@ impl WriterHandle {
         email: Option<Option<String>>,
         role: Option<UserRole>,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::PatchUser {
-            user_id,
-            name,
-            email,
-            role,
-            reply: tx,
+        self.run("patch_user", move |conn| {
+            users::patch_user(conn, user_id, name, email, role)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Change password for the current session and rotate its cookies.
@@ -2351,18 +1530,18 @@ impl WriterHandle {
         new_session_hash: [u8; TOKEN_HASH_LEN],
         new_csrf_hash: [u8; TOKEN_HASH_LEN],
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ChangePassword {
-            user_id,
-            expected_password_hash,
-            new_password_hash,
-            session_id,
-            new_session_hash,
-            new_csrf_hash,
-            reply: tx,
+        self.run("change_password", move |conn| {
+            users::change_password(
+                conn,
+                user_id,
+                &expected_password_hash,
+                &new_password_hash,
+                session_id,
+                &new_session_hash,
+                &new_csrf_hash,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Recheck PHC, role, disabled state, and must-change state, then insert
@@ -2379,18 +1558,18 @@ impl WriterHandle {
         session_hash: [u8; TOKEN_HASH_LEN],
         csrf_hash: [u8; TOKEN_HASH_LEN],
     ) -> StoreResult<WebSession> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::IssueWebSession {
-            user_id,
-            expected_password_hash,
-            expected_role,
-            expected_must_change,
-            session_hash,
-            csrf_hash,
-            reply: tx,
+        self.run("issue_web_session", move |conn| {
+            users::issue_web_session(
+                conn,
+                user_id,
+                &expected_password_hash,
+                expected_role,
+                expected_must_change,
+                &session_hash,
+                &csrf_hash,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Logout: revoke one session by secret hash.
@@ -2401,13 +1580,10 @@ impl WriterHandle {
         &self,
         session_hash: [u8; TOKEN_HASH_LEN],
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RevokeWebSession {
-            session_hash,
-            reply: tx,
+        self.run("revoke_web_session", move |conn| {
+            web_sessions::revoke_session_by_hash(conn, &session_hash)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Touch `web_sessions.last_used_at` at most once per minute.
@@ -2419,14 +1595,10 @@ impl WriterHandle {
         session_id: Uuid,
         last_used_at: i64,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::TouchWebSession {
-            session_id,
-            last_used_at,
-            reply: tx,
+        self.run("touch_web_session", move |conn| {
+            web_sessions::touch_web_session(conn, session_id, last_used_at)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Insert a native API credential. `id` is caller-chosen.
@@ -2441,17 +1613,17 @@ impl WriterHandle {
         token_hash: [u8; TOKEN_HASH_LEN],
         preview: Option<String>,
     ) -> StoreResult<ApiCredentialId> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CreateApiCredential {
-            id,
-            user_id,
-            label,
-            token_hash,
-            preview,
-            reply: tx,
+        self.run("create_api_credential", move |conn| {
+            api_credentials::insert_api_credential(
+                conn,
+                id,
+                user_id,
+                &label,
+                &token_hash,
+                preview.as_deref(),
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Rotate a native API credential hash and un-revoke it.
@@ -2464,15 +1636,10 @@ impl WriterHandle {
         new_token_hash: [u8; TOKEN_HASH_LEN],
         preview: Option<String>,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RotateApiCredential {
-            id,
-            new_token_hash,
-            preview,
-            reply: tx,
+        self.run("rotate_api_credential", move |conn| {
+            api_credentials::rotate_api_credential(conn, id, &new_token_hash, preview.as_deref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Revoke a native API credential. Idempotent.
@@ -2480,10 +1647,10 @@ impl WriterHandle {
     /// # Errors
     /// Writer closed / SQL.
     pub async fn revoke_api_credential(&self, id: ApiCredentialId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RevokeApiCredential { id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("revoke_api_credential", move |conn| {
+            api_credentials::revoke_api_credential(conn, id)
+        })
+        .await
     }
 
     /// Touch `api_credentials.last_used_at`.
@@ -2491,10 +1658,10 @@ impl WriterHandle {
     /// # Errors
     /// Writer closed / SQL.
     pub async fn touch_api_credential(&self, id: ApiCredentialId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::TouchApiCredential { id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("touch_api_credential", move |conn| {
+            api_credentials::touch_api_credential(conn, id)
+        })
+        .await
     }
 
     /// Update `last_seen_at = now()` for the user. Called fire-and-forget
@@ -2506,10 +1673,10 @@ impl WriterHandle {
     /// # Errors
     /// Returns [`StoreError::WriterClosed`] / [`StoreError::Sqlite`].
     pub async fn touch_user_last_seen(&self, user_id: UserId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::TouchUserLastSeen { user_id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("touch_user_last_seen", move |conn| {
+            users::touch_user_last_seen(conn, user_id)
+        })
+        .await
     }
 
     /// Stage one auto-improvement run and all proposals in one SQL transaction.
@@ -2517,10 +1684,10 @@ impl WriterHandle {
         &self,
         input: StageAutoImproveRun,
     ) -> StoreResult<StagedAutoImproveRun> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::StageAutoImproveRun { input, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("stage_auto_improve_run", move |conn| {
+            crate::auto_improve::stage_run(conn, &input)
+        })
+        .await
     }
 
     /// Stage an auto-improvement run in an optional typed operator bucket,
@@ -2530,14 +1697,10 @@ impl WriterHandle {
         input: StageAutoImproveRun,
         owner: Option<IdentityKey>,
     ) -> StoreResult<StagedAutoImproveRunReport> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::StageAutoImproveRunForOwner {
-            input,
-            owner,
-            reply: tx,
+        self.run("stage_auto_improve_run_for_owner", move |conn| {
+            crate::auto_improve::stage_run_for_owner(conn, &input, owner.as_ref())
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Reject a pending auto-improvement proposal and append an event.
@@ -2545,10 +1708,10 @@ impl WriterHandle {
         &self,
         input: RejectAutoImproveProposal,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RejectAutoImproveProposal { input, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("reject_auto_improve_proposal", move |conn| {
+            crate::auto_improve::reject_proposal(conn, &input)
+        })
+        .await
     }
 
     /// Mark a pending auto-improvement proposal failed and append an event.
@@ -2556,10 +1719,10 @@ impl WriterHandle {
         &self,
         input: FailAutoImproveProposal,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::FailAutoImproveProposal { input, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("fail_auto_improve_proposal", move |conn| {
+            crate::auto_improve::fail_proposal(conn, &input)
+        })
+        .await
     }
 
     /// Approve a pending auto-improvement proposal in a DB-only transaction.
@@ -2567,10 +1730,10 @@ impl WriterHandle {
         &self,
         input: ApproveAutoImproveProposal,
     ) -> StoreResult<ApproveAutoImproveProposalResult> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ApproveAutoImproveProposal { input, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("approve_auto_improve_proposal", move |conn| {
+            crate::auto_improve::approve_proposal(conn, &input)
+        })
+        .await
     }
 
     /// Initialise background auto-improvement scheduler state without resetting
@@ -2580,14 +1743,10 @@ impl WriterHandle {
         workspace_id: WorkspaceId,
         project_id: ProjectId,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::EnsureAutoImproveSchedulerState {
-            workspace_id,
-            project_id,
-            reply: tx,
+        self.run("ensure_auto_improve_scheduler_state", move |conn| {
+            crate::auto_improve::ensure_scheduler_state(conn, workspace_id, project_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Atomically claim a completed session for scheduled auto-improvement
@@ -2600,16 +1759,16 @@ impl WriterHandle {
         session_id: SessionId,
         ended_at: i64,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::ClaimAutoImproveSchedulerSession {
-            workspace_id,
-            project_id,
-            session_id,
-            ended_at,
-            reply: tx,
+        self.run("claim_auto_improve_scheduler_session", move |conn| {
+            crate::auto_improve::claim_scheduler_session(
+                conn,
+                workspace_id,
+                project_id,
+                session_id,
+                ended_at,
+            )
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Persist a global maintenance job's successful completion time.
@@ -2617,10 +1776,10 @@ impl WriterHandle {
         &self,
         job: crate::maintenance::MaintenanceJob,
     ) -> StoreResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RecordMaintenanceJobSuccess { job, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("record_maintenance_job_success", move |conn| {
+            crate::maintenance::record_success(conn, job)
+        })
+        .await
     }
 
     /// Select a workstream and open its single active managed-run lease.
@@ -2628,26 +1787,26 @@ impl WriterHandle {
         &self,
         input: PrepareWorkstreamRun,
     ) -> StoreResult<PreparedWorkstreamRun> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::PrepareWorkstreamRun { input, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("prepare_workstream_run", move |conn| {
+            crate::workstream::prepare_run(conn, &input)
+        })
+        .await
     }
 
     /// Extend a managed-run lease. Returns false for missing/stale runs.
     pub async fn heartbeat_managed_run(&self, run_id: ManagedRunId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::HeartbeatManagedRun { run_id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("heartbeat_managed_run", move |conn| {
+            crate::workstream::heartbeat(conn, run_id)
+        })
+        .await
     }
 
     /// Release a managed-run lease after a handled launcher failure.
     pub async fn cancel_managed_run(&self, run_id: ManagedRunId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::CancelManagedRun { run_id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("cancel_managed_run", move |conn| {
+            crate::workstream::cancel_run(conn, run_id)
+        })
+        .await
     }
 
     /// Attach the harness-native session observed by a managed SessionStart.
@@ -2657,23 +1816,19 @@ impl WriterHandle {
         agent: AgentKind,
         native_session_id: impl Into<String>,
     ) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::LinkManagedRunSession {
-            run_id,
-            agent,
-            native_session_id: native_session_id.into(),
-            reply: tx,
+        let native_session_id = native_session_id.into();
+        self.run("link_managed_run_session", move |conn| {
+            crate::workstream::link_native_session(conn, run_id, agent, &native_session_id)
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Acknowledge successful SessionStart delivery for a managed run.
     pub async fn accept_managed_run_context(&self, run_id: ManagedRunId) -> StoreResult<bool> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::AcceptManagedRunContext { run_id, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("accept_managed_run_context", move |conn| {
+            crate::workstream::accept_context(conn, run_id)
+        })
+        .await
     }
 
     /// Atomically claim the handoff and managed ledger selected for one
@@ -2687,15 +1842,42 @@ impl WriterHandle {
         managed_run_id: Option<ManagedRunId>,
         receiving_session: Option<NewSession>,
     ) -> StoreResult<StartupContextAcceptance> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::AcceptStartupContext {
-            handoff,
-            managed_run_id,
-            receiving_session,
-            reply: tx,
+        self.run("accept_startup_context", move |conn| {
+            (|| {
+                let tx = conn.transaction()?;
+                if let Some(session) = &receiving_session {
+                    let matching_acceptance = handoff.as_ref().is_some_and(|acceptance| {
+                        acceptance.accepting_session == Some(session.id)
+                            && acceptance.workspace_id == session.workspace_id
+                            && acceptance.project_id == session.project_id
+                            && acceptance.accepting_agent == session.agent_kind
+                    });
+                    if !matching_acceptance {
+                        return Err(StoreError::InvalidState(
+                            "startup receiver session does not match its handoff claim".into(),
+                        ));
+                    }
+                    ops::begin_session_in_transaction(&tx, session)?;
+                }
+                let managed_context_accepted = match managed_run_id {
+                    Some(run_id) => crate::workstream::claim_context_in_transaction(&tx, run_id)?,
+                    None => false,
+                };
+                if managed_run_id.is_some() && !managed_context_accepted {
+                    return Ok(StartupContextAcceptance::default());
+                }
+                let handoff_accepted = match handoff {
+                    Some(acceptance) => ops::accept_handoff_in_transaction(&tx, &acceptance)?,
+                    None => false,
+                };
+                tx.commit()?;
+                Ok(StartupContextAcceptance {
+                    handoff_accepted,
+                    managed_context_accepted,
+                })
+            })()
         })
-        .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        .await
     }
 
     /// Index an immutable transcript segment and release the run lease.
@@ -2703,10 +1885,10 @@ impl WriterHandle {
         &self,
         input: FinishWorkstreamRun,
     ) -> StoreResult<FinishedWorkstreamRun> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::FinishWorkstreamRun { input, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("finish_workstream_run", move |conn| {
+            crate::workstream::finish_run(conn, &input)
+        })
+        .await
     }
 
     /// Retitle one checkout-local workstream, leaving its selection and
@@ -2715,18 +1897,44 @@ impl WriterHandle {
         &self,
         input: RenameWorkstream,
     ) -> StoreResult<RenamedWorkstream> {
-        let (tx, rx) = oneshot::channel();
-        self.send(WriteCmd::RenameWorkstream { input, reply: tx })
-            .await?;
-        rx.await.map_err(|_| StoreError::WriterClosed)?
+        self.run("rename_workstream", move |conn| {
+            crate::workstream::rename(conn, &input)
+        })
+        .await
     }
 
-    async fn send(&self, cmd: WriteCmd) -> StoreResult<()> {
+    /// Run `write` on the writer thread and wait for its result.
+    async fn run<T: Send + 'static>(
+        &self,
+        op: &'static str,
+        write: impl FnOnce(&mut Connection) -> StoreResult<T> + Send + 'static,
+    ) -> StoreResult<T> {
+        let result = self.enqueue(op, write).await?;
+        result.await.map_err(|_| StoreError::WriterClosed)?
+    }
+
+    /// Queue `write` behind every earlier one. `op` names the operation in the
+    /// log when the caller has gone away by the time it finishes.
+    async fn enqueue<T: Send + 'static>(
+        &self,
+        op: &'static str,
+        write: impl FnOnce(&mut Connection) -> T + Send + 'static,
+    ) -> StoreResult<oneshot::Receiver<T>> {
+        let (reply, result) = oneshot::channel();
+        let write = move |conn: &mut Connection| {
+            if reply.send(write(conn)).is_err() {
+                tracing::warn!(
+                    op,
+                    "writer reply dropped — caller cancelled or oneshot receiver closed"
+                );
+            }
+        };
         self.inner
             .tx
-            .send(cmd)
+            .send(WriteCmd::Run(Box::new(write)))
             .await
-            .map_err(|_| StoreError::WriterClosed)
+            .map_err(|_| StoreError::WriterClosed)?;
+        Ok(result)
     }
 }
 
@@ -2745,1037 +1953,9 @@ impl Drop for WriterInner {
 /// noise instead of silent loss. The result itself is consumed by
 /// the failed `send` and discarded — the caller's await has already
 /// returned a JoinError-shaped failure by this point.
-fn send_or_warn<T>(reply: oneshot::Sender<T>, result: T, op: &'static str) {
-    if reply.send(result).is_err() {
-        tracing::warn!(
-            op,
-            "writer reply dropped — caller cancelled or oneshot receiver closed"
-        );
-    }
-}
-
-fn worker_loop(mut conn: Connection, mut rx: mpsc::Receiver<WriteCmd>) {
-    while let Some(cmd) = rx.blocking_recv() {
-        match cmd {
-            WriteCmd::Shutdown => break,
-            WriteCmd::GetOrCreateWorkspace { name, reply } => {
-                let result = ops::get_or_create_workspace(&mut conn, &name);
-                send_or_warn(reply, result, "get_or_create_workspace");
-            }
-            WriteCmd::GetOrCreateProject {
-                workspace_id,
-                name,
-                repo_path,
-                reply,
-            } => {
-                let result = ops::get_or_create_project(
-                    &mut conn,
-                    &workspace_id,
-                    &name,
-                    repo_path.as_deref(),
-                );
-                send_or_warn(reply, result, "get_or_create_project");
-            }
-            WriteCmd::EnsureProjectWorkspace {
-                workspace_id,
-                project_id,
-                reply,
-            } => {
-                let result = ops::ensure_project_workspace(&conn, &workspace_id, &project_id);
-                send_or_warn(reply, result, "ensure_project_workspace");
-            }
-            WriteCmd::EnsureWorkspaceWithId { id, name, reply } => {
-                let result = ops::ensure_workspace_with_id(&mut conn, id, &name);
-                send_or_warn(reply, result, "ensure_workspace_with_id");
-            }
-            WriteCmd::EnsureProjectWithId {
-                id,
-                workspace_id,
-                name,
-                repo_path,
-                reply,
-            } => {
-                let result = ops::ensure_project_with_id(
-                    &mut conn,
-                    id,
-                    workspace_id,
-                    &name,
-                    repo_path.as_deref(),
-                );
-                send_or_warn(reply, result, "ensure_project_with_id");
-            }
-            WriteCmd::ScopeIsPurged {
-                workspace_id,
-                project_id,
-                reply,
-            } => {
-                let result = ops::scope_is_purged(&conn, &workspace_id, &project_id);
-                send_or_warn(reply, result, "scope_is_purged");
-            }
-            WriteCmd::PurgedSessionIds {
-                workspace_id,
-                project_id,
-                reply,
-            } => {
-                let result = ops::purged_session_ids(&conn, &workspace_id, &project_id);
-                send_or_warn(reply, result, "purged_session_ids");
-            }
-            WriteCmd::RecordBootstrapChunk {
-                fingerprint,
-                chunk_index,
-                pages_json,
-                rationale,
-                reply,
-            } => {
-                let result = ops::record_bootstrap_chunk(
-                    &conn,
-                    &fingerprint,
-                    chunk_index,
-                    &pages_json,
-                    &rationale,
-                );
-                send_or_warn(reply, result, "record_bootstrap_chunk");
-            }
-            WriteCmd::LoadBootstrapProgress { fingerprint, reply } => {
-                let result = ops::load_bootstrap_progress(&conn, &fingerprint);
-                send_or_warn(reply, result, "load_bootstrap_progress");
-            }
-            WriteCmd::ClearBootstrapProgress { fingerprint, reply } => {
-                let result = ops::clear_bootstrap_progress(&conn, &fingerprint);
-                send_or_warn(reply, result, "clear_bootstrap_progress");
-            }
-            WriteCmd::UpsertPage { page, reply } => {
-                let result = ops::upsert_page(&mut conn, &page);
-                send_or_warn(reply, result, "upsert_page");
-            }
-            WriteCmd::DeletePage {
-                workspace_id,
-                project_id,
-                path,
-                author_id,
-                reply,
-            } => {
-                let result =
-                    ops::delete_page(&mut conn, workspace_id, project_id, &path, author_id);
-                send_or_warn(reply, result, "delete_page");
-            }
-            WriteCmd::DeletePageIfLatest {
-                workspace_id,
-                project_id,
-                path,
-                expected_latest_id,
-                reply,
-            } => {
-                let result = ops::delete_page_if_latest(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    &path,
-                    expected_latest_id,
-                    None,
-                );
-                send_or_warn(reply, result, "delete_page_if_latest");
-            }
-            WriteCmd::UpsertPageBatch { pages, reply } => {
-                let result = ops::upsert_pages_batch(&mut conn, &pages);
-                send_or_warn(reply, result, "upsert_pages_batch");
-            }
-            WriteCmd::BeginSession { session, reply } => {
-                let result = ops::begin_session(&mut conn, &session);
-                send_or_warn(reply, result, "begin_session");
-            }
-            WriteCmd::BeginSessionWithProvenance {
-                session,
-                provenance,
-                reply,
-            } => {
-                let result = crate::session_events::begin_session_with_provenance(
-                    &mut conn,
-                    &session,
-                    &provenance,
-                );
-                send_or_warn(reply, result, "begin_session_with_provenance");
-            }
-            WriteCmd::AppendSessionEvents {
-                session_id,
-                events,
-                reply,
-            } => {
-                let result =
-                    crate::session_events::append_session_events(&mut conn, &session_id, &events);
-                send_or_warn(reply, result, "append_session_events");
-            }
-            WriteCmd::ReplaceSummaryJobs {
-                session_id,
-                jobs,
-                reply,
-            } => {
-                let result =
-                    crate::session_events::replace_summary_jobs(&mut conn, &session_id, &jobs);
-                send_or_warn(reply, result, "replace_session_summary_jobs");
-            }
-            WriteCmd::SaveSummaryJob {
-                session_id,
-                job,
-                reply,
-            } => {
-                let result = crate::session_events::save_summary_job(&conn, &session_id, &job);
-                send_or_warn(reply, result, "save_session_summary_job");
-            }
-            WriteCmd::UpdateSessionProvenance {
-                session_id,
-                provenance,
-                reply,
-            } => {
-                let result = crate::session_events::update_session_provenance(
-                    &mut conn,
-                    &session_id,
-                    &provenance,
-                );
-                send_or_warn(reply, result, "update_session_provenance");
-            }
-            WriteCmd::EndSession {
-                session_id,
-                summary_page_id,
-                reply,
-            } => {
-                let result = ops::end_session(&mut conn, &session_id, summary_page_id.as_ref());
-                send_or_warn(reply, result, "end_session");
-            }
-            WriteCmd::EndSessionWithHandoff {
-                session_id,
-                summary_page_id,
-                handoff,
-                reply,
-            } => {
-                let result = ops::end_session_with_handoff(
-                    &mut conn,
-                    &session_id,
-                    summary_page_id.as_ref(),
-                    &handoff,
-                );
-                send_or_warn(reply, result, "end_session_with_handoff");
-            }
-            WriteCmd::EndLifecycleOnlySession { session_id, reply } => {
-                let result = ops::end_lifecycle_only_session(&mut conn, &session_id);
-                send_or_warn(reply, result, "end_lifecycle_only_session");
-            }
-            WriteCmd::SweepHollowProjects {
-                min_age_days,
-                reply,
-            } => {
-                let result = ops::sweep_hollow_projects(&mut conn, min_age_days);
-                send_or_warn(reply, result, "sweep_hollow_projects");
-            }
-            WriteCmd::InsertObservation { obs, reply } => {
-                let result = ops::insert_observation(&mut conn, &obs);
-                send_or_warn(reply, result, "insert_observation");
-            }
-            WriteCmd::InsertObservationIngest {
-                obs,
-                ingest_key,
-                reply,
-            } => {
-                let result = ops::insert_observation_keyed(&mut conn, &obs, &ingest_key);
-                send_or_warn(reply, result, "insert_observation_ingest");
-            }
-            WriteCmd::AdmitHookSessionEvent {
-                session,
-                obs,
-                owner_filter,
-                ingest_key,
-                machine_id,
-                captured_at,
-                reply,
-            } => {
-                let result = ops::admit_hook_session_event_at(
-                    &mut conn,
-                    &session,
-                    &obs,
-                    &owner_filter,
-                    ingest_key.as_deref(),
-                    machine_id.as_deref(),
-                    captured_at,
-                );
-                send_or_warn(reply, result, "admit_hook_session_event");
-            }
-            WriteCmd::EndAdmittedSession {
-                admitted,
-                summary_page_id,
-                reply,
-            } => {
-                let result =
-                    ops::end_admitted_session(&mut conn, &admitted, summary_page_id.as_ref());
-                send_or_warn(reply, result, "end_admitted_session");
-            }
-            WriteCmd::EndAdmittedSessionWithHandoff {
-                admitted,
-                summary_page_id,
-                handoff,
-                reply,
-            } => {
-                let result = ops::end_admitted_session_with_handoff(
-                    &mut conn,
-                    &admitted,
-                    summary_page_id.as_ref(),
-                    &handoff,
-                );
-                send_or_warn(reply, result, "end_admitted_session_with_handoff");
-            }
-            WriteCmd::EndAdmittedLifecycleOnlySession { admitted, reply } => {
-                let result = ops::end_admitted_lifecycle_only_session(&mut conn, &admitted);
-                send_or_warn(reply, result, "end_admitted_lifecycle_only_session");
-            }
-            WriteCmd::CompleteObservationIngest {
-                project_id,
-                ingest_key,
-                reply,
-            } => {
-                let result = ops::complete_observation_ingest(&mut conn, &project_id, &ingest_key);
-                send_or_warn(reply, result, "complete_observation_ingest");
-            }
-            WriteCmd::CompleteObservationIngestIfClaimed {
-                project_id,
-                ingest_key,
-                reply,
-            } => {
-                let result = ops::complete_observation_ingest_if_claimed(
-                    &mut conn,
-                    &project_id,
-                    &ingest_key,
-                );
-                send_or_warn(reply, result, "complete_observation_ingest_if_claimed");
-            }
-            WriteCmd::EnqueueSessionConsolidation {
-                workspace_id,
-                project_id,
-                session_id,
-                reply,
-            } => {
-                let result = crate::session_consolidation::enqueue(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    session_id,
-                );
-                send_or_warn(reply, result, "enqueue_session_consolidation");
-            }
-            WriteCmd::ClaimSessionConsolidation {
-                now,
-                stale_before,
-                reply,
-            } => {
-                let result = crate::session_consolidation::claim_next(&mut conn, now, stale_before);
-                send_or_warn(reply, result, "claim_session_consolidation");
-            }
-            WriteCmd::CompleteSessionConsolidation { job, reply } => {
-                let result = crate::session_consolidation::complete(&mut conn, &job);
-                send_or_warn(reply, result, "complete_session_consolidation");
-            }
-            WriteCmd::FailSessionConsolidation {
-                job,
-                error,
-                retry_at,
-                reply,
-            } => {
-                let result = crate::session_consolidation::fail(&mut conn, &job, &error, retry_at);
-                send_or_warn(reply, result, "fail_session_consolidation");
-            }
-            WriteCmd::ReleaseSessionConsolidation { job, reply } => {
-                let result = crate::session_consolidation::release(&mut conn, &job);
-                send_or_warn(reply, result, "release_session_consolidation");
-            }
-            WriteCmd::InsertHandoff { handoff, reply } => {
-                let result = ops::insert_handoff(&mut conn, &handoff);
-                send_or_warn(reply, result, "insert_handoff");
-            }
-            WriteCmd::AcceptHandoff { acceptance, reply } => {
-                let result = ops::accept_handoff(&mut conn, &acceptance);
-                send_or_warn(reply, result, "accept_handoff");
-            }
-            WriteCmd::ExpireOpenHandoffs {
-                workspace_id,
-                project_id,
-                owner_filter,
-                older_than_us,
-                author_id,
-                reply,
-            } => {
-                let result = ops::expire_open_handoffs(
-                    &mut conn,
-                    &workspace_id,
-                    &project_id,
-                    &owner_filter,
-                    older_than_us,
-                    author_id,
-                );
-                send_or_warn(reply, result, "expire_open_handoffs");
-            }
-            WriteCmd::RecordEmbedFailure {
-                page_id,
-                outcome,
-                detail,
-                reply,
-            } => {
-                let result = ops::record_embed_failure(&conn, &page_id, outcome, detail.as_deref());
-                send_or_warn(reply, result, "record_embed_failure");
-            }
-            WriteCmd::CancelHandoff {
-                handoff_id,
-                workspace_id,
-                project_id,
-                owner_filter,
-                reply,
-            } => {
-                let result = ops::cancel_handoff(
-                    &mut conn,
-                    &handoff_id,
-                    &workspace_id,
-                    &project_id,
-                    &owner_filter,
-                );
-                send_or_warn(reply, result, "cancel_handoff");
-            }
-            WriteCmd::Reorg {
-                workspace_id,
-                plan,
-                reply,
-            } => {
-                let result = ops::reorg_sessions(&mut conn, &workspace_id, &plan);
-                send_or_warn(reply, result, "reorg_sessions");
-            }
-            WriteCmd::RecordPageFeedback {
-                workspace_id,
-                project_id,
-                path,
-                kind,
-                reason,
-                author_id,
-                params,
-                reply,
-            } => {
-                let result = ops::record_page_feedback(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    &path,
-                    kind,
-                    reason.as_deref(),
-                    author_id,
-                    &params,
-                );
-                send_or_warn(reply, result, "record_page_feedback");
-            }
-            WriteCmd::BumpAccess {
-                page_ids,
-                actor,
-                reply,
-            } => {
-                let result =
-                    ops::bump_access_for_pages_for_actor(&mut conn, &page_ids, actor.as_ref());
-                send_or_warn(reply, result, "bump_access_for_pages");
-            }
-            WriteCmd::BumpClientActivity { entries, reply } => {
-                let result = ops::bump_client_activity(&mut conn, &entries);
-                send_or_warn(reply, result, "bump_client_activity");
-            }
-            WriteCmd::BackfillSections {
-                workspace_id,
-                project_id,
-                batch_size,
-                reply,
-            } => {
-                let result =
-                    ops::backfill_sections(&mut conn, &workspace_id, &project_id, batch_size);
-                send_or_warn(reply, result, "backfill_sections");
-            }
-            WriteCmd::SoftDeleteForDecayIfLatest {
-                workspace_id,
-                project_id,
-                path,
-                expected_latest_id,
-                reply,
-            } => {
-                let result = ops::soft_delete_for_decay_if_latest(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    &path,
-                    expected_latest_id,
-                );
-                send_or_warn(reply, result, "soft_delete_for_decay_if_latest");
-            }
-            WriteCmd::HardDeleteDecayedPageChain {
-                workspace_id,
-                project_id,
-                path,
-                tombstone_id,
-                expected_latest_id,
-                cutoff_us,
-                reply,
-            } => {
-                let result = ops::hard_delete_decayed_page_chain(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    &path,
-                    tombstone_id,
-                    expected_latest_id,
-                    cutoff_us,
-                );
-                send_or_warn(reply, result, "hard_delete_decayed_page_chain");
-            }
-            WriteCmd::PruneConsolidatedObservations {
-                workspace_id,
-                project_id,
-                cutoff_us,
-                batch,
-                reply,
-            } => {
-                let result = ops::prune_consolidated_observations(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    cutoff_us,
-                    batch,
-                );
-                send_or_warn(reply, result, "prune_consolidated_observations");
-            }
-            WriteCmd::HealCatchAllRepoPaths { home, reply } => {
-                let result = ops::heal_catch_all_repo_paths(&mut conn, home.as_deref());
-                send_or_warn(reply, result, "heal_catch_all_repo_paths");
-            }
-            WriteCmd::StoreEmbedding {
-                page_id,
-                vector_bytes,
-                provider,
-                model,
-                dim,
-                reply,
-            } => {
-                let result = ops::store_embedding(
-                    &mut conn,
-                    &page_id,
-                    &vector_bytes,
-                    &provider,
-                    &model,
-                    dim,
-                );
-                send_or_warn(reply, result, "store_embedding");
-            }
-            WriteCmd::StoreEmbeddingBatch { embeddings, reply } => {
-                let result = ops::store_embeddings(&mut conn, &embeddings);
-                send_or_warn(reply, result, "store_embeddings");
-            }
-            WriteCmd::StoreAbstractEmbeddingBatch { embeddings, reply } => {
-                let result = ops::store_abstract_embeddings(&mut conn, &embeddings);
-                send_or_warn(reply, result, "store_abstract_embeddings");
-            }
-            WriteCmd::StorePassageEmbeddingBatch { embeddings, reply } => {
-                let result = ops::store_passage_embeddings(&mut conn, &embeddings);
-                send_or_warn(reply, result, "store_passage_embeddings");
-            }
-            WriteCmd::DeleteAbstractEmbedding { page_id, reply } => {
-                let result = ops::delete_abstract_embedding(&mut conn, &page_id);
-                send_or_warn(reply, result, "delete_abstract_embedding");
-            }
-            WriteCmd::DeleteStalePageEmbeddings {
-                workspace_id,
-                project_id,
-                provider,
-                model,
-                dim,
-                reply,
-            } => {
-                let result = ops::delete_stale_page_embeddings(
-                    &mut conn,
-                    &workspace_id,
-                    project_id.as_ref(),
-                    &provider,
-                    &model,
-                    dim,
-                );
-                send_or_warn(reply, result, "delete_stale_page_embeddings");
-            }
-            WriteCmd::PurgeProject {
-                workspace_id,
-                project_id,
-                label,
-                author_id,
-                force,
-                compaction,
-                reply,
-            } => {
-                let result = ops::purge_project(
-                    &mut conn,
-                    &workspace_id,
-                    &project_id,
-                    &label,
-                    author_id,
-                    force,
-                    compaction,
-                );
-                send_or_warn(reply, result, "purge_project");
-            }
-            WriteCmd::PurgeSession {
-                workspace_id,
-                project_id,
-                session_id,
-                author_id,
-                compaction,
-                reply,
-            } => {
-                let result = ops::purge_session(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    session_id,
-                    author_id,
-                    compaction,
-                );
-                send_or_warn(reply, result, "purge_session");
-            }
-            WriteCmd::Compact { reply } => {
-                let result = ops::compact(&mut conn);
-                send_or_warn(reply, result, "compact");
-            }
-            WriteCmd::DeleteWorkspace {
-                workspace_id,
-                force,
-                compaction,
-                reply,
-            } => {
-                let result = ops::delete_workspace(&mut conn, &workspace_id, force, compaction);
-                send_or_warn(reply, result, "delete_workspace");
-            }
-            WriteCmd::RenameWorkspace {
-                workspace_id,
-                new_name,
-                reply,
-            } => {
-                let result = ops::rename_workspace(&mut conn, &workspace_id, &new_name);
-                send_or_warn(reply, result, "rename_workspace");
-            }
-            WriteCmd::MoveProjectWorkspace {
-                project_id,
-                from_workspace,
-                to_workspace,
-                reply,
-            } => {
-                let result = ops::move_project_workspace(
-                    &mut conn,
-                    &project_id,
-                    &from_workspace,
-                    &to_workspace,
-                );
-                send_or_warn(reply, result, "move_project_workspace");
-            }
-            WriteCmd::MoveSession {
-                session_id,
-                target_workspace,
-                target_project,
-                pages,
-                author_id,
-                commit,
-                reply,
-            } => {
-                let result = ops::move_session(
-                    &mut conn,
-                    session_id,
-                    target_workspace,
-                    target_project,
-                    pages,
-                    author_id,
-                    commit,
-                );
-                send_or_warn(reply, result, "move_session");
-            }
-            WriteCmd::RenameProject {
-                workspace_id,
-                project_id,
-                new_name,
-                author_id,
-                reply,
-            } => {
-                let result = ops::rename_project(
-                    &mut conn,
-                    &workspace_id,
-                    &project_id,
-                    &new_name,
-                    author_id,
-                );
-                send_or_warn(reply, result, "rename_project");
-            }
-            WriteCmd::OkfMigrateLatestPages { reply } => {
-                let result = ops::okf_migrate_latest_pages(&mut conn);
-                send_or_warn(reply, result, "okf_migrate_latest_pages");
-            }
-            WriteCmd::OkfNonconformantCount { reply } => {
-                let result = ops::okf_nonconformant_latest_pages(&conn);
-                send_or_warn(reply, result, "okf_nonconformant_count");
-            }
-            WriteCmd::MarkExperiencePassRun {
-                workspace_id,
-                project_id,
-                reply,
-            } => {
-                let result = crate::auto_improve::mark_experience_pass_run(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                );
-                send_or_warn(reply, result, "mark_experience_pass_run");
-            }
-            WriteCmd::InsertWikiMigration {
-                name,
-                applied_at,
-                reply,
-            } => {
-                let result = ops::insert_wiki_migration(&mut conn, &name, applied_at);
-                send_or_warn(reply, result, "insert_wiki_migration");
-            }
-            WriteCmd::BootstrapRoot {
-                username,
-                name,
-                email,
-                password_hash,
-                reply,
-            } => {
-                let result = users::bootstrap_root(
-                    &mut conn,
-                    &username,
-                    name.as_deref(),
-                    email.as_deref(),
-                    &password_hash,
-                );
-                send_or_warn(reply, result, "bootstrap_root");
-            }
-            WriteCmd::RecoverRoot {
-                username,
-                name,
-                email,
-                password_hash,
-                reply,
-            } => {
-                let result = users::recover_root(
-                    &mut conn,
-                    &username,
-                    name.as_deref(),
-                    email.as_deref(),
-                    &password_hash,
-                );
-                send_or_warn(reply, result, "recover_root");
-            }
-            WriteCmd::CreateUser {
-                new_user,
-                token_hash,
-                reply,
-            } => {
-                let result = users::insert_user(&conn, &new_user, &token_hash);
-                send_or_warn(reply, result, "create_user");
-            }
-            WriteCmd::RotateUserToken {
-                user_id,
-                token_hash,
-                reply,
-            } => {
-                let result = users::rotate_user_token(&conn, user_id, &token_hash);
-                send_or_warn(reply, result, "rotate_user_token");
-            }
-            WriteCmd::ExpireUserToken { user_id, reply } => {
-                let result = users::expire_user_token(&conn, user_id);
-                send_or_warn(reply, result, "expire_user_token");
-            }
-            WriteCmd::ReviveUserToken { user_id, reply } => {
-                let result = users::revive_user_token(&conn, user_id);
-                send_or_warn(reply, result, "revive_user_token");
-            }
-            WriteCmd::CreateHumanUser {
-                new_user,
-                role,
-                password_hash,
-                must_change_password,
-                reply,
-            } => {
-                let result = users::insert_human_user(
-                    &conn,
-                    &new_user,
-                    role,
-                    password_hash.as_deref(),
-                    must_change_password,
-                );
-                send_or_warn(reply, result, "create_human_user");
-            }
-            WriteCmd::ResetHumanPassword {
-                user_id,
-                password_hash,
-                must_change_password,
-                reply,
-            } => {
-                let result = users::reset_human_password(
-                    &mut conn,
-                    user_id,
-                    &password_hash,
-                    must_change_password,
-                );
-                send_or_warn(reply, result, "reset_human_password");
-            }
-            WriteCmd::SetUserDisabled {
-                user_id,
-                disabled,
-                reply,
-            } => {
-                let result = users::set_user_disabled(&mut conn, user_id, disabled);
-                send_or_warn(reply, result, "set_user_disabled");
-            }
-            WriteCmd::PatchUser {
-                user_id,
-                name,
-                email,
-                role,
-                reply,
-            } => {
-                let result = users::patch_user(&mut conn, user_id, name, email, role);
-                send_or_warn(reply, result, "patch_user");
-            }
-            WriteCmd::ChangePassword {
-                user_id,
-                expected_password_hash,
-                new_password_hash,
-                session_id,
-                new_session_hash,
-                new_csrf_hash,
-                reply,
-            } => {
-                let result = users::change_password(
-                    &mut conn,
-                    user_id,
-                    &expected_password_hash,
-                    &new_password_hash,
-                    session_id,
-                    &new_session_hash,
-                    &new_csrf_hash,
-                );
-                send_or_warn(reply, result, "change_password");
-            }
-            WriteCmd::IssueWebSession {
-                user_id,
-                expected_password_hash,
-                expected_role,
-                expected_must_change,
-                session_hash,
-                csrf_hash,
-                reply,
-            } => {
-                let result = users::issue_web_session(
-                    &mut conn,
-                    user_id,
-                    &expected_password_hash,
-                    expected_role,
-                    expected_must_change,
-                    &session_hash,
-                    &csrf_hash,
-                );
-                send_or_warn(reply, result, "issue_web_session");
-            }
-            WriteCmd::RevokeWebSession {
-                session_hash,
-                reply,
-            } => {
-                let result = web_sessions::revoke_session_by_hash(&conn, &session_hash);
-                send_or_warn(reply, result, "revoke_web_session");
-            }
-            WriteCmd::TouchWebSession {
-                session_id,
-                last_used_at,
-                reply,
-            } => {
-                let result = web_sessions::touch_web_session(&conn, session_id, last_used_at);
-                send_or_warn(reply, result, "touch_web_session");
-            }
-            WriteCmd::CreateApiCredential {
-                id,
-                user_id,
-                label,
-                token_hash,
-                preview,
-                reply,
-            } => {
-                let result = api_credentials::insert_api_credential(
-                    &conn,
-                    id,
-                    user_id,
-                    &label,
-                    &token_hash,
-                    preview.as_deref(),
-                );
-                send_or_warn(reply, result, "create_api_credential");
-            }
-            WriteCmd::RotateApiCredential {
-                id,
-                new_token_hash,
-                preview,
-                reply,
-            } => {
-                let result = api_credentials::rotate_api_credential(
-                    &conn,
-                    id,
-                    &new_token_hash,
-                    preview.as_deref(),
-                );
-                send_or_warn(reply, result, "rotate_api_credential");
-            }
-            WriteCmd::RevokeApiCredential { id, reply } => {
-                let result = api_credentials::revoke_api_credential(&conn, id);
-                send_or_warn(reply, result, "revoke_api_credential");
-            }
-            WriteCmd::TouchApiCredential { id, reply } => {
-                let result = api_credentials::touch_api_credential(&conn, id);
-                send_or_warn(reply, result, "touch_api_credential");
-            }
-            WriteCmd::TouchUserLastSeen { user_id, reply } => {
-                let result = users::touch_user_last_seen(&conn, user_id);
-                send_or_warn(reply, result, "touch_user_last_seen");
-            }
-            WriteCmd::StageAutoImproveRun { input, reply } => {
-                let result = crate::auto_improve::stage_run(&mut conn, &input);
-                send_or_warn(reply, result, "stage_auto_improve_run");
-            }
-            WriteCmd::StageAutoImproveRunForOwner {
-                input,
-                owner,
-                reply,
-            } => {
-                let result =
-                    crate::auto_improve::stage_run_for_owner(&mut conn, &input, owner.as_ref());
-                send_or_warn(reply, result, "stage_auto_improve_run_for_owner");
-            }
-            WriteCmd::RejectAutoImproveProposal { input, reply } => {
-                let result = crate::auto_improve::reject_proposal(&mut conn, &input);
-                send_or_warn(reply, result, "reject_auto_improve_proposal");
-            }
-            WriteCmd::FailAutoImproveProposal { input, reply } => {
-                let result = crate::auto_improve::fail_proposal(&mut conn, &input);
-                send_or_warn(reply, result, "fail_auto_improve_proposal");
-            }
-            WriteCmd::ApproveAutoImproveProposal { input, reply } => {
-                let result = crate::auto_improve::approve_proposal(&mut conn, &input);
-                send_or_warn(reply, result, "approve_auto_improve_proposal");
-            }
-            WriteCmd::EnsureAutoImproveSchedulerState {
-                workspace_id,
-                project_id,
-                reply,
-            } => {
-                let result = crate::auto_improve::ensure_scheduler_state(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                );
-                send_or_warn(reply, result, "ensure_auto_improve_scheduler_state");
-            }
-            WriteCmd::ClaimAutoImproveSchedulerSession {
-                workspace_id,
-                project_id,
-                session_id,
-                ended_at,
-                reply,
-            } => {
-                let result = crate::auto_improve::claim_scheduler_session(
-                    &mut conn,
-                    workspace_id,
-                    project_id,
-                    session_id,
-                    ended_at,
-                );
-                send_or_warn(reply, result, "claim_auto_improve_scheduler_session");
-            }
-            WriteCmd::RecordMaintenanceJobSuccess { job, reply } => {
-                let result = crate::maintenance::record_success(&conn, job);
-                send_or_warn(reply, result, "record_maintenance_job_success");
-            }
-            WriteCmd::PrepareWorkstreamRun { input, reply } => {
-                let result = crate::workstream::prepare_run(&mut conn, &input);
-                send_or_warn(reply, result, "prepare_workstream_run");
-            }
-            WriteCmd::HeartbeatManagedRun { run_id, reply } => {
-                let result = crate::workstream::heartbeat(&mut conn, run_id);
-                send_or_warn(reply, result, "heartbeat_managed_run");
-            }
-            WriteCmd::CancelManagedRun { run_id, reply } => {
-                let result = crate::workstream::cancel_run(&mut conn, run_id);
-                send_or_warn(reply, result, "cancel_managed_run");
-            }
-            WriteCmd::LinkManagedRunSession {
-                run_id,
-                agent,
-                native_session_id,
-                reply,
-            } => {
-                let result = crate::workstream::link_native_session(
-                    &mut conn,
-                    run_id,
-                    agent,
-                    &native_session_id,
-                );
-                send_or_warn(reply, result, "link_managed_run_session");
-            }
-            WriteCmd::AcceptManagedRunContext { run_id, reply } => {
-                let result = crate::workstream::accept_context(&mut conn, run_id);
-                send_or_warn(reply, result, "accept_managed_run_context");
-            }
-            WriteCmd::AcceptStartupContext {
-                handoff,
-                managed_run_id,
-                receiving_session,
-                reply,
-            } => {
-                let result = (|| {
-                    let tx = conn.transaction()?;
-                    if let Some(session) = &receiving_session {
-                        let matching_acceptance = handoff.as_ref().is_some_and(|acceptance| {
-                            acceptance.accepting_session == Some(session.id)
-                                && acceptance.workspace_id == session.workspace_id
-                                && acceptance.project_id == session.project_id
-                                && acceptance.accepting_agent == session.agent_kind
-                        });
-                        if !matching_acceptance {
-                            return Err(StoreError::InvalidState(
-                                "startup receiver session does not match its handoff claim".into(),
-                            ));
-                        }
-                        ops::begin_session_in_transaction(&tx, session)?;
-                    }
-                    let managed_context_accepted = match managed_run_id {
-                        Some(run_id) => {
-                            crate::workstream::claim_context_in_transaction(&tx, run_id)?
-                        }
-                        None => false,
-                    };
-                    if managed_run_id.is_some() && !managed_context_accepted {
-                        return Ok(StartupContextAcceptance::default());
-                    }
-                    let handoff_accepted = match handoff {
-                        Some(acceptance) => ops::accept_handoff_in_transaction(&tx, &acceptance)?,
-                        None => false,
-                    };
-                    tx.commit()?;
-                    Ok(StartupContextAcceptance {
-                        handoff_accepted,
-                        managed_context_accepted,
-                    })
-                })();
-                send_or_warn(reply, result, "accept_startup_context");
-            }
-            WriteCmd::FinishWorkstreamRun { input, reply } => {
-                let result = crate::workstream::finish_run(&mut conn, &input);
-                send_or_warn(reply, result, "finish_workstream_run");
-            }
-            WriteCmd::RenameWorkstream { input, reply } => {
-                let result = crate::workstream::rename(&mut conn, &input);
-                send_or_warn(reply, result, "rename_workstream");
-            }
-        }
+fn writer_loop(mut conn: Connection, mut rx: mpsc::Receiver<WriteCmd>) {
+    while let Some(WriteCmd::Run(write)) = rx.blocking_recv() {
+        write(&mut conn);
     }
     tracing::debug!("writer thread exiting cleanly");
 }
@@ -3812,17 +1992,13 @@ mod tests {
         writer: &WriterHandle,
         name: &str,
     ) -> oneshot::Receiver<StoreResult<WorkspaceId>> {
-        let (tx, rx) = oneshot::channel();
+        let name = name.to_owned();
         writer
-            .inner
-            .tx
-            .send(WriteCmd::GetOrCreateWorkspace {
-                name: name.to_owned(),
-                reply: tx,
+            .enqueue("get_or_create_workspace", move |conn| {
+                ops::get_or_create_workspace(conn, &name)
             })
             .await
-            .expect("writer channel closed while enqueueing");
-        rx
+            .expect("writer channel closed while enqueueing")
     }
 
     /// Commands enqueued on the bounded channel run on the writer thread in

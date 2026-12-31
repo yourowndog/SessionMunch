@@ -1,5 +1,7 @@
 //! `sessionmunch serve` — MCP server with optional filesystem watcher.
 
+mod http;
+
 use crate::config::RerankerChoice;
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
@@ -808,95 +810,13 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
     // second active-project pointer (#563). Held until `run` returns.
     let _serve_lock = acquire_serve_lock(&config.data_dir, args.force)?;
 
-    // #633: take the pre-migration safety archive BEFORE `Store::open` advances
-    // the SQLite schema, so the archive captures the true pre-2.0 state a 1.x
-    // binary can reopen. `Store::open` below runs the DB migrations; if the
-    // backup ran after it (as it used to, inside the wiki migration), the
-    // archived `db/` would already be at the 2.x schema and the documented
-    // rollback to 1.x would be impossible. A no-op for a fresh install or an
-    // already-migrated store; the OKF wiki migration reuses this archive instead
-    // of taking a second, post-DB-migration one.
     let in_container = sessionmunch_wiki::backup::running_in_container(
         host.var("SESSIONMUNCH_IN_CONTAINER").as_deref(),
     );
-    let backup_dest_override = config
-        .runtime_env
-        .backup_dir()
-        .map(std::path::PathBuf::from);
-    migrations::snapshot_before_db_migration(
-        &config.data_dir,
-        backup_dest_override.as_deref(),
-        in_container,
-    )
-    .with_context(|| "taking the pre-migration safety backup")?;
-
-    let mut store = Store::open(&config.data_dir)
-        .with_context(|| format!("opening store at {}", config.data_dir.display()))?;
-    // Every reader handle below is cloned from this one, so the opt-in
-    // ranking signals are set once, here, and inherited everywhere.
-    store.reader.set_retrieval_tuning(config.retrieval.tuning());
-    let store = store;
-
-    // One-shot legacy heal (issue #103): NULL out any project repo_path that
-    // is a prefix-match catch-all. That means the $HOME and filesystem-root
-    // sentinels, plus any path that exists locally but is not a git work-tree
-    // root, so existing broken installs self-correct on upgrade. Uses the same
-    // $HOME source as the router's match-time guard (captured once in `Config`)
-    // so heal and guard agree on its meaning.
-    let healed = store
-        .writer
-        .heal_catch_all_repo_paths(config.home_dir.clone())
-        .await?;
-    if healed > 0 {
-        tracing::info!(
-            healed,
-            "healed catch-all project repo_path rows ($HOME, filesystem root, or non-git-root path)"
-        );
-    }
-
-    let api_credentials_exist = store.reader.api_credentials_exist().await?;
-    validate_api_credential_pepper(api_credentials_exist, &config.auth)?;
-    let bootstrap_completed_before_start = store.reader.bootstrap_completed().await?;
-    validate_configured_secret_collisions(&store, &config.auth, !bootstrap_completed_before_start)
-        .await?;
-    maybe_bootstrap_root(&store, &config.auth).await?;
-    let bootstrap_completed = store.reader.bootstrap_completed().await?;
-    let any_password = store.reader.any_password_hash().await?;
-    let human_mode = human_auth_intended(&config.auth, bootstrap_completed, any_password);
-    require_recoverable_root_or_recovery(
-        human_mode,
-        store.reader.count_recoverable_roots().await?,
-        secret_configured(config.auth.recovery_token.as_ref()),
-    )?;
-    validate_existing_users_auth(
-        store.reader.users_exist().await?,
-        api_credentials_exist,
-        human_mode,
-        &config.auth,
-    )?;
-    validate_trusted_proxy_auth(&config.auth)?;
-    let trusted_proxy_cidrs = parse_trusted_proxy_cidrs(&config.auth)?;
-
-    // Run any outstanding wiki-structure migrations before the watcher starts
-    // so file moves and renames are never raced by the reconciler.
-    let wiki_root = config.data_dir.join("wiki");
-    run_wiki_migrations(
-        &store.writer,
-        &store.reader,
-        &wiki_root,
-        // Unlike the pre-open snapshot above, the OKF migration has always
-        // treated a blank SESSIONMUNCH_BACKUP_DIR as unset.
-        &migrations::registry(
-            config
-                .runtime_env
-                .backup_dir()
-                .filter(|dir| !dir.trim().is_empty())
-                .map(std::path::PathBuf::from),
-            in_container,
-        ),
-    )
-    .await
-    .with_context(|| "applying wiki-structure migrations")?;
+    let store = open_store(config, in_container)?;
+    heal_repo_paths(config, &store).await?;
+    let access = check_access(&store, &config.auth).await?;
+    migrate_wiki(config, &store, in_container).await?;
 
     let ws = store
         .writer
@@ -911,46 +831,10 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
     // operators discover misconfiguration immediately.
     let sanitizer = Sanitizer::new(&config.sanitize)
         .context("compiling sanitizer.extra_patterns from config")?;
-    let wiki = Wiki::new(&config.data_dir, store.writer.clone())?
-        .with_sanitizer(sanitizer.clone())
-        // Reader attached unconditionally: admission name-resolution uses it
-        // when a chain is configured, and the startup scope-manifest backfill
-        // (below) always needs it to enumerate scopes.
-        .with_store_reader(store.reader.clone());
-    // Attach the admission webhook chain (operator-configured via
-    // `[[admission_webhooks]]` in config.toml or `SESSIONMUNCH_ADMISSION_WEBHOOKS__N__*`
-    // env vars). Empty config = no chain attached, zero overhead. The store
-    // reader is forwarded so the chain can resolve workspace_id/project_id
-    // into the human names webhooks address pages by.
-    let wiki = if config.admission_webhooks.is_empty() {
-        wiki
-    } else {
-        let chain = sessionmunch_wiki::AdmissionChain::new(config.admission_webhooks.clone())
-            .context("building admission webhook chain")?;
-        tracing::info!(
-            count = config.admission_webhooks.len(),
-            "admission webhook chain attached"
-        );
-        wiki.with_admission_chain(chain)
-    };
+    let wiki = open_wiki(config, &store, &sanitizer)?;
     let provider_health = ProviderHealth::default();
     let (wiki, embedder) = configure_embedder(config, &store, wiki, &provider_health).await?;
-
-    // Make the wiki tree self-describing: write each scope's `_meta.md`
-    // (workspace/project name + repo_path) if missing, so the markdown alone
-    // can rebuild the index via `sessionmunch reindex`. Idempotent; non-fatal.
-    match wiki.backfill_scope_manifests().await {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(count = n, "wrote _meta.md scope manifests"),
-        Err(e) => tracing::warn!(error = %e, "scope-manifest backfill failed (non-fatal)"),
-    }
-    match wiki.ensure_upgrade_baseline_checkpoint() {
-        Ok(Some(oid)) => {
-            tracing::info!(checkpoint = %oid, "created wiki upgrade baseline checkpoint")
-        }
-        Ok(None) => {}
-        Err(e) => tracing::warn!(error = %e, "wiki upgrade baseline checkpoint failed (non-fatal)"),
-    }
+    record_wiki_baseline(&wiki).await;
 
     // Keep the guard alive for the lifetime of `serve`.
     let _watcher = start_watcher(&args, &wiki)?;
@@ -976,41 +860,28 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
         max_entries = config.auto_scope.max_entries,
         "active-project isolation mode"
     );
-    let decay_params = config.decay.decay_params();
-    let mut server = SessionMunchServer::new(store.reader.clone(), store.writer.clone(), ws, proj)
-        .with_wiki(wiki.clone())
-        .with_decay_params(decay_params)
-        .with_decay_breadth_weight(config.decay.breadth_weight)
-        .with_observation_retention(config.decay.observation_retention())
-        .with_auto_improve_require_approval(config.auto_improve.require_approval)
-        .with_auto_improve_review_config(auto_improve_review_config_from_settings(
-            &config.auto_improve,
-        ))
-        .with_active_project(active_project.clone())
-        .with_sanitizer(sanitizer.clone())
-        .with_trusted_proxy_identity(trusted_proxy_identity_enabled(&config.auth))
-        .with_per_user_slots(config.slots.per_user)
-        .with_strip_root_combinators(config.strip_root_combinators)
-        .with_gemini_safe_schemas(config.gemini_safe_schemas);
-    // Never use an anonymous/default endpoint to serve artifact bytes.
-    if let Some(url) = config.cluster.central_url() {
-        if let Some(token) = config.cluster.auth_token.as_ref() {
-            use secrecy::ExposeSecret as _;
-            server = server.with_artifact_hub(url, token.expose_secret());
-        }
-    } else {
-        if let Some(token) = config.auth.bearer_token.as_deref() {
-            server = server.with_artifact_hub(&config.server_url, token);
-        }
-    }
-    if let Some(e) = embedder.clone() {
-        server = server.with_embedder(e);
-    }
-    let consolidator_setup =
-        configure_consolidator(config, server, &store, &wiki, ws, proj, &provider_health)?;
-    let server = consolidator_setup.server;
-    let consolidator = consolidator_setup.consolidator;
-    let admin_llm = consolidator_setup.admin_llm;
+    let ConsolidatorSetup {
+        server,
+        consolidator,
+        admin_llm,
+    } = configure_consolidator(
+        config,
+        build_mcp_server(
+            config,
+            &store,
+            &wiki,
+            ws,
+            proj,
+            &active_project,
+            &sanitizer,
+            embedder.clone(),
+        ),
+        &store,
+        &wiki,
+        ws,
+        proj,
+        &provider_health,
+    )?;
     let _maintenance_tasks = start_maintenance_scheduler(
         config.maintenance.clone(),
         config.auto_improve.clone(),
@@ -1039,504 +910,269 @@ pub async fn run(config: &Config, host: &HostEnv, args: ServeArgs) -> Result<()>
     .await;
 
     match args.transport {
-        TransportKind::Stdio => {
-            info!("MCP server ready on stdio (Ctrl-C to stop)");
-            // `serve` resolves only once a client has completed the MCP
-            // `initialize` handshake, so the signal races the handshake as
-            // well as the session that follows it: a Ctrl-C before any client
-            // connected is the exact state a launched-but-unused server sits
-            // in, and until #699 nothing here listened for one at all.
-            let service = tokio::select! {
-                service = server.serve(stdio()) => Some(service?),
-                signal = shutdown.recv() => {
-                    info!(signal, "shutdown signal received before a client connected; stopping");
-                    None
-                }
-            };
-            if let Some(service) = service {
-                info!("MCP client completed the stdio handshake");
-                // Take the token before `waiting` consumes the service:
-                // stopping the transport is the only way out of that await.
-                let stop = service.cancellation_token();
-                let mut waiting = std::pin::pin!(service.waiting());
-                let signal = tokio::select! {
-                    result = &mut waiting => {
-                        result?;
-                        None
-                    }
-                    signal = shutdown.recv() => Some(signal),
-                };
-                if let Some(signal) = signal {
-                    info!(
-                        signal,
-                        "shutdown signal received; stopping the stdio transport"
-                    );
-                    stop.cancel();
-                    // A signal is a normal stop, so nothing below turns it
-                    // into a failing exit — but neither does it wait forever.
-                    match tokio::time::timeout(SHUTDOWN_GRACE, waiting).await {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(error)) => {
-                            tracing::warn!(%error, "stdio transport ended abnormally during shutdown");
-                        }
-                        Err(_) => tracing::warn!(
-                            grace_secs = SHUTDOWN_GRACE.as_secs(),
-                            "stdio transport did not stop within the shutdown grace period; exiting anyway"
-                        ),
-                    }
-                }
-            }
-        }
+        TransportKind::Stdio => serve_stdio(server, &mut shutdown).await,
         TransportKind::Http => {
-            seed_active_project_fallback(&store.reader, &active_project).await;
-            let bind = args.bind.unwrap_or_else(|| config.bind.clone());
-            let cancel = CancellationToken::new();
-            let (session_consolidation_notify, session_consolidation_task) =
-                if config.consolidate_on_session_end {
-                    if let Some(consolidator) = consolidator.clone() {
-                        let notify = Arc::new(tokio::sync::Notify::new());
-                        let task = tokio::spawn(run_session_consolidation_worker(
-                            store.writer.clone(),
-                            consolidator,
-                            notify.clone(),
-                            cancel.child_token(),
-                            #[cfg(test)]
-                            Arc::new(tokio::sync::Notify::new()),
-                        ));
-                        info!(
-                            max_attempts = sessionmunch_store::SESSION_CONSOLIDATION_MAX_ATTEMPTS,
-                            "durable SessionEnd consolidation worker started"
-                        );
-                        (Some(notify), Some(task))
-                    } else {
-                        (None, None)
-                    }
-                } else {
-                    (None, None)
-                };
-            let server_clone = server.clone();
-            // `Host`-header allowlist for the HTTP DNS-rebinding guard.
-            // Sourced from Config (which already handles the
-            // `SESSIONMUNCH_ALLOWED_HOSTS=a,b,c` env-string vs.
-            // config.toml sequence forms via the string-or-vec
-            // deserializer). Logged so operators can verify the
-            // effective list against what they intended.
-            info!(
-                allowed_hosts = ?config.allowed_hosts,
-                "HTTP Host-header allowlist"
-            );
-            // Default to stateless Streamable HTTP: each POST is serviced
-            // independently and answered as plain `application/json`, so
-            // stateless clients (OpenCode `type: "remote"`, curl) work
-            // without an `mcp-remote` shim (issue #3). sessionmunch's tools
-            // are pure request-response and project resolution rides the
-            // in-process `ActiveProject` pointer, not the transport
-            // session — so session mode buys us nothing. `--http-stateful`
-            // restores rmcp's session+SSE behaviour for clients that want
-            // it.
-            info!(
-                stateful = args.http_stateful,
-                "MCP Streamable HTTP transport mode"
-            );
-            let mcp_service = StreamableHttpService::new(
-                move || Ok(server_clone.clone()),
-                LocalSessionManager::default().into(),
-                StreamableHttpServerConfig::default()
-                    .with_cancellation_token(cancel.child_token())
-                    .with_allowed_hosts(config.allowed_hosts.clone())
-                    .with_legacy_session_mode(args.http_stateful)
-                    .with_json_response(!args.http_stateful),
-            );
-            // Shared per-cwd project cache: the hook router owns it; the admin
-            // router gets an awaited eviction hook so scope mutations can
-            // proactively drop stale entries before the next hook re-resolves.
-            let project_cache: sessionmunch_hooks::ProjectCache =
-                std::sync::Arc::new(tokio::sync::Mutex::new(ProjectCacheStore::default()));
-            let scope_invalidator: sessionmunch_mcp::ScopeInvalidator = {
-                let cache = project_cache.clone();
-                std::sync::Arc::new(
-                    move |target: ScopeInvalidation| -> std::pin::Pin<
-                        Box<dyn std::future::Future<Output = ()> + Send + 'static>,
-                    > {
-                        let cache = cache.clone();
-                        Box::pin(async move {
-                            cache.lock().await.retain(|_, v| match target {
-                                ScopeInvalidation::Project(proj) => v.1 != proj,
-                                ScopeInvalidation::Workspace(ws) => v.0 != ws,
-                            });
-                        })
-                    },
-                )
-            };
-            // One shared counter set: the hook path writes it, /admin/status
-            // reads it. Two instances would report zeros to the operator
-            // while the real counts accumulated somewhere unreachable.
-            let ingest_metrics = std::sync::Arc::new(sessionmunch_core::IngestMetrics::default());
-            let hooks = hook_router(HookState {
-                ingest_metrics: ingest_metrics.clone(),
+            http::HttpServer {
+                config,
+                args: &args,
+                store: &store,
+                wiki,
                 workspace_id: ws,
                 project_id: proj,
-                writer: store.writer.clone(),
-                reader: store.reader.clone(),
-                wiki: wiki.clone(),
-                consolidator: consolidator.clone(),
-                sanitizer: sanitizer.clone(),
-                project_cache: project_cache.clone(),
-                active_project: active_project.clone(),
-                ingest_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(
-                    DEFAULT_HOOK_INGEST_MAX_IN_FLIGHT,
-                )),
-                ingest_gates: sessionmunch_hooks::IngestGates::default(),
-                consolidate_on_session_end: config.consolidate_on_session_end,
-                consolidate_on_compact: config.consolidate_on_compact,
-                session_consolidation_notify,
-                capture_assistant_enabled: config.capture_assistant,
-                per_user_slots: config.slots.per_user,
-                subagent_sessions: std::sync::Arc::new(tokio::sync::Mutex::new(
-                    sessionmunch_hooks::SubagentSessionSet::default(),
-                )),
-                ingest_rate: std::sync::Arc::new(tokio::sync::Mutex::new(
-                    sessionmunch_hooks::IngestRateLimiter::new(
-                        config.hook_rate_per_sec.max(0.0),
-                        if config.hook_rate_burst > 0.0 {
-                            config.hook_rate_burst
-                        } else {
-                            config.hook_rate_per_sec.max(1.0)
-                        },
-                    ),
-                )),
-                home_dir: config.home_dir.clone(),
-                trusted_proxy_identity: trusted_proxy_identity_enabled(&config.auth),
-                mid_session_routing: config.routing.mid_session,
-            });
-            let workstreams = workstream_router(WorkstreamState {
-                writer: store.writer.clone(),
-                reader: store.reader.clone(),
-                sanitizer: sanitizer.clone(),
-                data_dir: config.data_dir.clone(),
-            });
-            // The server owns the content-addressed artifact store under its
-            // data dir and exposes it beside `/session-events`, so importers
-            // on other machines can ship large sanitized payloads. The root is
-            // derived from the data dir, never from a caller-supplied path.
-            // The same store verifies imported artifact provenance links for
-            // direct session-event ingress.
-            let artifact_root = config.data_dir.join("artifacts");
-            let artifact_store = std::sync::Arc::new(ArtifactStore::open(&artifact_root)?);
-            let session_events = session_events_router(sessionmunch_hooks::SessionEventState {
-                writer: store.writer.clone(),
-                reader: store.reader.clone(),
-                sanitizer: sanitizer.clone(),
-                artifact_store: Some(artifact_store.clone()),
-            });
-            let artifacts = artifacts_router(sessionmunch_hooks::ArtifactState {
-                store: artifact_store,
-            });
-            let admin = admin_router_with_sweep_tuning(
-                AdminState {
-                    ingest_metrics: ingest_metrics.clone(),
-                    writer: store.writer.clone(),
-                    reader: store.reader.clone(),
-                    wiki: wiki.clone(),
-                    llm: admin_llm,
-                    auto_improve_require_approval: config.auto_improve.require_approval,
-                    auto_improve_review_config: auto_improve_review_config_from_settings(
-                        &config.auto_improve,
-                    ),
-                    embedder: embedder.clone(),
-                    provider_health: provider_health.clone(),
-                    decay_params,
-                    data_dir: config.data_dir.clone(),
-                    db_path: store.db_path().to_path_buf(),
-                    bind: bind.clone(),
-                    home_dir: config.home_dir.clone(),
-                    bootstrap_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
-                    token_pepper: config
-                        .auth
-                        .token_pepper
-                        .as_ref()
-                        .filter(|p| !p.trim().is_empty())
-                        .map(|p| sessionmunch_store::TokenPepper::new(p.clone())),
-                    active_project: active_project.clone(),
-                    scope_invalidator: Some(scope_invalidator),
-                    trusted_proxy_identity: trusted_proxy_identity_enabled(&config.auth),
-                },
-                config.decay.breadth_weight,
-                config.decay.observation_retention(),
-            );
-            // Multi-rung auth assembly:
-            //   - rung 0 (no bearer_token configured) → AuthState::new
-            //     stays as-is, middleware injects anonymous actor.
-            //   - rung 1 (bearer_token set, no token_pepper) → root_actor
-            //     stamps writes with [auth].root_* identity.
-            //   - token_pepper present → unknown bearers always route through
-            //     the users-table lookup, including before the first user is
-            //     created. Admin mode separately switches on a fresh
-            //     store-backed users-exist read.
-            let mut auth_state = AuthState::new(config.auth.bearer_token.clone())
-                .with_secure_cookie(config.auth.secure_cookie);
-            let root_user = config
-                .auth
-                .root_username
-                .clone()
-                .filter(|value| !value.trim().is_empty());
-            let root_issuer = config
-                .auth
-                .root_issuer
-                .clone()
-                .filter(|value| !value.trim().is_empty());
-            let root_subject = config
-                .auth
-                .root_subject
-                .clone()
-                .filter(|value| !value.trim().is_empty());
-            if root_user.is_some() || root_issuer.is_some() {
-                auth_state = auth_state.with_root_actor(sessionmunch_core::ActorContext {
-                    user: root_user,
-                    issuer: root_issuer,
-                    sub: root_subject,
-                    name: config.auth.root_name.clone(),
-                    email: config.auth.root_email.clone(),
-                    ..sessionmunch_core::ActorContext::default()
-                });
-            }
-            if let Some(proxy_token) = config
-                .auth
-                .actor_proxy_bearer_token
-                .as_ref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                auth_state = auth_state.with_trusted_proxy_bearer(proxy_token.clone());
-            }
-            if let Some(pepper) = config
-                .auth
-                .token_pepper
-                .as_ref()
-                .filter(|p| !p.trim().is_empty())
-            {
-                auth_state = auth_state.with_multiuser(
-                    sessionmunch_store::TokenPepper::new(pepper.clone()),
-                    store.reader.clone(),
-                    store.writer.clone(),
-                );
-            }
-            let recovery_token_hash = config
-                .auth
-                .recovery_token
-                .as_ref()
-                .map(ExposeSecret::expose_secret)
-                .filter(|s| !s.trim().is_empty())
-                .map(hash_session_secret);
-            let root_username = config
-                .auth
-                .root_username
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "root".to_string());
-            auth_state = auth_state.with_human_runtime(
-                HumanAuthRuntime {
-                    reader: store.reader.clone(),
-                    writer: store.writer.clone(),
-                    recovery_token_hash,
-                    root_username,
-                    root_name: config.auth.root_name.clone(),
-                    root_email: config.auth.root_email.clone(),
-                    reserved_passwords: reserved_human_passwords(&config.auth),
-                    trusted_proxy_cidrs: trusted_proxy_cidrs.clone(),
-                    limiter: Arc::new(LoginLimiter::default()),
-                },
-                human_mode,
-            );
-            let auth_state = Arc::new(auth_state);
-            let auth_enabled = auth_state.enabled();
-            let machine = axum::Router::new()
-                .nest_service("/mcp", mcp_service)
-                .merge(hooks)
-                .merge(workstreams)
-                .merge(session_events)
-                .merge(artifacts)
-                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-                .layer(axum::middleware::from_fn_with_state(
-                    auth_state.clone(),
-                    require_bearer,
-                ));
-            let admin = admin
-                .layer(DefaultBodyLimit::max(BOOTSTRAP_MAX_BODY_BYTES))
-                .layer(axum::middleware::from_fn_with_state(
-                    auth_state.clone(),
-                    require_dual_auth,
-                ));
-            let base_path = normalize_prefix(&args.base_path);
-            if base_path.is_empty() && !args.base_path.trim_matches('/').trim().is_empty() {
-                tracing::warn!(
-                    raw = %args.base_path,
-                    "SESSIONMUNCH_BASE_PATH is not a safe path prefix; serving at root instead",
-                );
-            }
-            // Symmetric warning for `--web-slug` / `SESSIONMUNCH_WEB_SLUG`. The
-            // original commit only warned on `base_path` downgrade, so an
-            // operator who set `SESSIONMUNCH_WEB_SLUG=/web space` would have
-            // their slug silently collapsed to the empty mount with no
-            // signal — same hazard as base-path.
-            let web_slug_normal = normalize_prefix(&args.web_slug);
-            if web_slug_normal.is_empty() && !args.web_slug.trim_matches('/').trim().is_empty() {
-                tracing::warn!(
-                    raw = %args.web_slug,
-                    "SESSIONMUNCH_WEB_SLUG is not a safe path prefix; serving the web UI at the base-path root instead",
-                );
-            }
-            let base_href = web_base_href(&args.base_path, &args.web_slug);
-            let web = split_web_routers(
-                args.enable_web,
-                store.reader.clone(),
-                wiki.clone(),
-                WebMountSpec {
-                    web_ui_dir: args.web_ui_dir.as_deref(),
-                    cors_origins: &cors_origins,
-                    web_slug: &args.web_slug,
-                    base_href: &base_href,
-                    base_path: &base_path,
-                },
-            )?;
-            let router = machine
-                .merge(admin)
-                .merge(public_auth_router(auth_state.clone()))
-                .merge(session_auth_router(auth_state.clone()))
-                .merge(internal_auth_router(auth_state.clone()))
-                .merge(web.protected.layer(axum::middleware::from_fn_with_state(
-                    auth_state.clone(),
-                    require_dual_auth,
-                )))
-                .merge(web.public.layer(axum::middleware::from_fn_with_state(
-                    auth_state.clone(),
-                    expire_legacy_cookie_mw,
-                )));
-            let router = apply_host_layer(router, config.allowed_hosts.clone());
-            // Host the entire surface under the configured base path. Empty
-            // base = root (unchanged). The auth/host layers are already
-            // attached to `router`, so they run for every nested route.
-            let router = if base_path.is_empty() {
-                router
-            } else {
-                axum::Router::new().nest(&base_path, router)
-            };
-            // Mount `/favicon.ico` at the absolute HOST root — outside the
-            // auth gate, outside `--base-path`, outside the `/web` nest.
-            // Browsers auto-fetch `<host>/favicon.ico` without auth headers
-            // regardless of where the app is mounted; routing it under
-            // `/web` (as PR #79 originally did) made it unreachable to the
-            // browser's automatic fetch. Negligible info leak — the icon
-            // is the same embedded PNG anyone hitting `/web` already sees.
-            let router = if args.enable_web {
-                router.merge(sessionmunch_web::favicon_router())
-            } else {
-                router
-            };
-            let listener = tokio::net::TcpListener::bind(&bind)
-                .await
-                .with_context(|| format!("binding {bind}"))?;
-            let local_addr = listener
-                .local_addr()
-                .context("reading bound HTTP listener address")?;
-            let exposure = validate_http_exposure(
-                local_addr,
-                auth_enabled,
-                human_mode,
-                config.auth.secure_cookie,
-                args.allow_insecure_no_auth,
+                sanitizer,
+                active_project,
+                embedder,
+                provider_health,
+                consolidator,
+                admin_llm,
+                access,
+                cors_origins,
                 in_container,
-            )?;
+            }
+            .serve(server, shutdown)
+            .await
+        }
+    }
+}
+
+/// Archive the data dir if a migration is due, then open the store.
+fn open_store(config: &Config, in_container: bool) -> Result<Store> {
+    // #633: take the pre-migration safety archive BEFORE `Store::open` advances
+    // the SQLite schema, so the archive captures the true pre-2.0 state a 1.x
+    // binary can reopen. `Store::open` below runs the DB migrations; if the
+    // backup ran after it (as it used to, inside the wiki migration), the
+    // archived `db/` would already be at the 2.x schema and the documented
+    // rollback to 1.x would be impossible. A no-op for a fresh install or an
+    // already-migrated store; the OKF wiki migration reuses this archive instead
+    // of taking a second, post-DB-migration one.
+    let backup_dest_override = config
+        .runtime_env
+        .backup_dir()
+        .map(std::path::PathBuf::from);
+    migrations::snapshot_before_db_migration(
+        &config.data_dir,
+        backup_dest_override.as_deref(),
+        in_container,
+    )
+    .with_context(|| "taking the pre-migration safety backup")?;
+
+    let mut store = Store::open(&config.data_dir)
+        .with_context(|| format!("opening store at {}", config.data_dir.display()))?;
+    // Every reader handle below is cloned from this one, so the opt-in
+    // ranking signals are set once, here, and inherited everywhere.
+    store.reader.set_retrieval_tuning(config.retrieval.tuning());
+    Ok(store)
+}
+
+async fn heal_repo_paths(config: &Config, store: &Store) -> Result<()> {
+    // One-shot legacy heal (issue #103): NULL out any project repo_path that
+    // is a prefix-match catch-all. That means the $HOME and filesystem-root
+    // sentinels, plus any path that exists locally but is not a git work-tree
+    // root, so existing broken installs self-correct on upgrade. Uses the same
+    // $HOME source as the router's match-time guard (captured once in `Config`)
+    // so heal and guard agree on its meaning.
+    let healed = store
+        .writer
+        .heal_catch_all_repo_paths(config.home_dir.clone())
+        .await?;
+    if healed > 0 {
+        tracing::info!(
+            healed,
+            "healed catch-all project repo_path rows ($HOME, filesystem root, or non-git-root path)"
+        );
+    }
+    Ok(())
+}
+
+/// How people and trusted proxies may sign in, settled once at startup.
+struct AccessPolicy {
+    human_mode: bool,
+    trusted_proxy_cidrs: Vec<Cidr>,
+}
+
+/// Create the first root user if one is configured, and refuse to start on
+/// credentials that are unsafe or would lock the operator out.
+async fn check_access(store: &Store, auth: &AuthSettings) -> Result<AccessPolicy> {
+    let api_credentials_exist = store.reader.api_credentials_exist().await?;
+    validate_api_credential_pepper(api_credentials_exist, auth)?;
+    let bootstrap_completed_before_start = store.reader.bootstrap_completed().await?;
+    validate_configured_secret_collisions(store, auth, !bootstrap_completed_before_start).await?;
+    maybe_bootstrap_root(store, auth).await?;
+    let bootstrap_completed = store.reader.bootstrap_completed().await?;
+    let any_password = store.reader.any_password_hash().await?;
+    let human_mode = human_auth_intended(auth, bootstrap_completed, any_password);
+    require_recoverable_root_or_recovery(
+        human_mode,
+        store.reader.count_recoverable_roots().await?,
+        secret_configured(auth.recovery_token.as_ref()),
+    )?;
+    validate_existing_users_auth(
+        store.reader.users_exist().await?,
+        api_credentials_exist,
+        human_mode,
+        auth,
+    )?;
+    validate_trusted_proxy_auth(auth)?;
+    Ok(AccessPolicy {
+        human_mode,
+        trusted_proxy_cidrs: parse_trusted_proxy_cidrs(auth)?,
+    })
+}
+
+async fn migrate_wiki(config: &Config, store: &Store, in_container: bool) -> Result<()> {
+    // Run any outstanding wiki-structure migrations before the watcher starts
+    // so file moves and renames are never raced by the reconciler.
+    let wiki_root = config.data_dir.join("wiki");
+    run_wiki_migrations(
+        &store.writer,
+        &store.reader,
+        &wiki_root,
+        // Unlike the pre-open snapshot above, the OKF migration has always
+        // treated a blank SESSIONMUNCH_BACKUP_DIR as unset.
+        &migrations::registry(
+            config
+                .runtime_env
+                .backup_dir()
+                .filter(|dir| !dir.trim().is_empty())
+                .map(std::path::PathBuf::from),
+            in_container,
+        ),
+    )
+    .await
+    .with_context(|| "applying wiki-structure migrations")
+}
+
+/// Open the wiki with the privacy strip and any admission webhooks attached.
+fn open_wiki(config: &Config, store: &Store, sanitizer: &Sanitizer) -> Result<Wiki> {
+    let wiki = Wiki::new(&config.data_dir, store.writer.clone())?
+        .with_sanitizer(sanitizer.clone())
+        // Reader attached unconditionally: admission name-resolution uses it
+        // when a chain is configured, and the startup scope-manifest backfill
+        // (below) always needs it to enumerate scopes.
+        .with_store_reader(store.reader.clone());
+    // Attach the admission webhook chain (operator-configured via
+    // `[[admission_webhooks]]` in config.toml or `SESSIONMUNCH_ADMISSION_WEBHOOKS__N__*`
+    // env vars). Empty config = no chain attached, zero overhead. The store
+    // reader is forwarded so the chain can resolve workspace_id/project_id
+    // into the human names webhooks address pages by.
+    if config.admission_webhooks.is_empty() {
+        return Ok(wiki);
+    }
+    let chain = sessionmunch_wiki::AdmissionChain::new(config.admission_webhooks.clone())
+        .context("building admission webhook chain")?;
+    tracing::info!(
+        count = config.admission_webhooks.len(),
+        "admission webhook chain attached"
+    );
+    Ok(wiki.with_admission_chain(chain))
+}
+
+/// Bring the wiki's own bookkeeping up to date. Failure is logged, not fatal.
+async fn record_wiki_baseline(wiki: &Wiki) {
+    // Make the wiki tree self-describing: write each scope's `_meta.md`
+    // (workspace/project name + repo_path) if missing, so the markdown alone
+    // can rebuild the index via `sessionmunch reindex`. Idempotent; non-fatal.
+    match wiki.backfill_scope_manifests().await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(count = n, "wrote _meta.md scope manifests"),
+        Err(e) => tracing::warn!(error = %e, "scope-manifest backfill failed (non-fatal)"),
+    }
+    match wiki.ensure_upgrade_baseline_checkpoint() {
+        Ok(Some(oid)) => {
+            tracing::info!(checkpoint = %oid, "created wiki upgrade baseline checkpoint")
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "wiki upgrade baseline checkpoint failed (non-fatal)"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_mcp_server(
+    config: &Config,
+    store: &Store,
+    wiki: &Wiki,
+    ws: WorkspaceId,
+    proj: ProjectId,
+    active_project: &ActiveProject,
+    sanitizer: &Sanitizer,
+    embedder: Option<Arc<dyn Embedder>>,
+) -> SessionMunchServer {
+    let mut server = SessionMunchServer::new(store.reader.clone(), store.writer.clone(), ws, proj)
+        .with_wiki(wiki.clone())
+        .with_decay_params(config.decay.decay_params())
+        .with_decay_breadth_weight(config.decay.breadth_weight)
+        .with_observation_retention(config.decay.observation_retention())
+        .with_auto_improve_require_approval(config.auto_improve.require_approval)
+        .with_auto_improve_review_config(auto_improve_review_config_from_settings(
+            &config.auto_improve,
+        ))
+        .with_active_project(active_project.clone())
+        .with_sanitizer(sanitizer.clone())
+        .with_trusted_proxy_identity(trusted_proxy_identity_enabled(&config.auth))
+        .with_per_user_slots(config.slots.per_user)
+        .with_strip_root_combinators(config.strip_root_combinators)
+        .with_gemini_safe_schemas(config.gemini_safe_schemas);
+    // Never use an anonymous/default endpoint to serve artifact bytes.
+    if let Some(url) = config.cluster.central_url() {
+        if let Some(token) = config.cluster.auth_token.as_ref() {
+            use secrecy::ExposeSecret as _;
+            server = server.with_artifact_hub(url, token.expose_secret());
+        }
+    } else {
+        if let Some(token) = config.auth.bearer_token.as_deref() {
+            server = server.with_artifact_hub(&config.server_url, token);
+        }
+    }
+    match embedder {
+        Some(embedder) => server.with_embedder(embedder),
+        None => server,
+    }
+}
+
+async fn serve_stdio(server: SessionMunchServer, shutdown: &mut ShutdownSignals) -> Result<()> {
+    info!("MCP server ready on stdio (Ctrl-C to stop)");
+    // `serve` resolves only once a client has completed the MCP
+    // `initialize` handshake, so the signal races the handshake as
+    // well as the session that follows it: a Ctrl-C before any client
+    // connected is the exact state a launched-but-unused server sits
+    // in, and until #699 nothing here listened for one at all.
+    let service = tokio::select! {
+        service = server.serve(stdio()) => Some(service?),
+        signal = shutdown.recv() => {
+            info!(signal, "shutdown signal received before a client connected; stopping");
+            None
+        }
+    };
+    if let Some(service) = service {
+        info!("MCP client completed the stdio handshake");
+        // Take the token before `waiting` consumes the service:
+        // stopping the transport is the only way out of that await.
+        let stop = service.cancellation_token();
+        let mut waiting = std::pin::pin!(service.waiting());
+        let signal = tokio::select! {
+            result = &mut waiting => {
+                result?;
+                None
+            }
+            signal = shutdown.recv() => Some(signal),
+        };
+        if let Some(signal) = signal {
             info!(
-                %local_addr,
-                auth = auth_enabled,
-                body_limit_mb = MAX_BODY_BYTES / 1024 / 1024,
-                "MCP HTTP server ready (POST /mcp, POST /hook, Ctrl-C to stop)",
+                signal,
+                "shutdown signal received; stopping the stdio transport"
             );
-            if exposure == HttpExposure::InsecureByOverride {
-                tracing::warn!(
-                    %local_addr,
-                    "starting unauthenticated plain HTTP on a non-loopback address because \
-                     --allow-insecure-no-auth was supplied — anyone on the network can call \
-                     destructive MCP tools"
-                );
-            } else if exposure == HttpExposure::UndeterminedInContainer {
-                tracing::warn!(
-                    %local_addr,
-                    "no SESSIONMUNCH_AUTH_TOKEN configured. Inside a container the bind address \
-                     cannot show whether this port reaches the network — that is decided by \
-                     the host publish spec. If you published it with `-p 127.0.0.1:49374:49374` \
-                     you are fine; if you published it on 0.0.0.0 or to a LAN address, anyone \
-                     on the network can call destructive MCP tools. Generate a token with \
-                     `sessionmunch generate-auth-token` and set SESSIONMUNCH_AUTH_TOKEN"
-                );
-            } else if auth_enabled && !local_addr.ip().is_loopback() {
-                // Auth IS configured but the server is reachable from
-                // the network on plain HTTP. Machine bearer credentials
-                // ride cleartext — sniffable on the LAN. Advise the
-                // operator to front with a TLS proxy. One-shot log at
-                // startup, not refusal to serve (operators may be testing,
-                // behind their own proxy already, etc.).
-                tracing::warn!(
-                    %local_addr,
-                    "authentication is enabled but the server is bound to a \
-                     non-loopback address on plain HTTP — bearer credentials travel \
-                     cleartext on the network. Front sessionmunch with a TLS-terminating \
-                     reverse proxy (Caddy, Cloudflare Tunnel, nginx). See \
-                     docs/https-via-proxy.md for copy-paste templates."
-                );
-            }
-            let shutdown_cancel = cancel.clone();
-            let serve_result = {
-                let serve = axum::serve(
-                    listener,
-                    router.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .with_graceful_shutdown(async move {
-                    let signal = shutdown.recv().await;
-                    info!(signal, "shutdown signal received; draining");
-                    shutdown_cancel.cancel();
-                })
-                .into_future();
-                let mut serve = std::pin::pin!(serve);
-                // Bound the drain. axum waits for every in-flight connection
-                // to close, and a stateful or SSE MCP client never closes one
-                // on its own — without this the shutdown outlives the
-                // supervisor's own patience and ends in SIGKILL (#699).
-                tokio::select! {
-                    result = &mut serve => Some(result),
-                    () = async {
-                        cancel.cancelled().await;
-                        tokio::time::sleep(SHUTDOWN_GRACE).await;
-                    } => {
-                        tracing::warn!(
-                            grace_secs = SHUTDOWN_GRACE.as_secs(),
-                            "connections still open past the shutdown grace period; exiting anyway"
-                        );
-                        None
-                    }
+            stop.cancel();
+            // A signal is a normal stop, so nothing below turns it
+            // into a failing exit — but neither does it wait forever.
+            match tokio::time::timeout(SHUTDOWN_GRACE, waiting).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "stdio transport ended abnormally during shutdown");
                 }
-            };
-            cancel.cancel();
-            if let Some(task) = session_consolidation_task {
-                // Bounded like the drain above. The worker can be parked in
-                // `claim_session_consolidation` or `release_session_consolidation`,
-                // neither of which races the cancellation, behind the
-                // single-writer actor's queue — an unbounded join here would
-                // sit outside the shutdown bound entirely (#699).
-                match tokio::time::timeout(SHUTDOWN_GRACE, task).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "SessionEnd consolidation worker join failed");
-                    }
-                    Err(_) => tracing::warn!(
-                        grace_secs = SHUTDOWN_GRACE.as_secs(),
-                        "SessionEnd consolidation worker did not stop within the shutdown \
-                         grace period; exiting anyway"
-                    ),
-                }
-            }
-            if let Some(serve_result) = serve_result {
-                serve_result?;
+                Err(_) => tracing::warn!(
+                    grace_secs = SHUTDOWN_GRACE.as_secs(),
+                    "stdio transport did not stop within the shutdown grace period; exiting anyway"
+                ),
             }
         }
     }

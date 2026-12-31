@@ -60,7 +60,7 @@ from hook paths.
    storage. See [Capture exclusions](marker-file.md#capture-exclusions).
 2. Server's hook router sanitises the payload (the only path from
    untrusted text into the store), assigns an [`ObservationKind`], and
-   enqueues a `WriteCmd` to the writer actor. For native keyed events, the
+   enqueues the write to the writer actor. For native keyed events, the
    project-scoped key and observation commit together. The key is marked
    complete only after downstream processing: an incomplete replay resumes
    wiki/handoff effects without another observation, while a completed replay

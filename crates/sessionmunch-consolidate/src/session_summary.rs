@@ -23,25 +23,11 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sessionmunch_core::text::{one_line, truncate_chars};
 use sessionmunch_core::{SessionEvent, WorkstreamEventKind};
 use sessionmunch_llm::{ChatMessage, ChatRequest, LlmProvider, LlmResult};
 use sessionmunch_workstream::{Fact, FactKind, SessionDigest};
 use sha2::{Digest as _, Sha256};
-
-fn one_line(text: &str, max: usize) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() <= max {
-        joined
-    } else {
-        format!("{}...", truncate_chars(&joined, max))
-    }
-}
-
-fn truncate_chars(text: &str, max: usize) -> &str {
-    text.char_indices()
-        .nth(max)
-        .map_or(text, |(i, _)| &text[..i])
-}
 
 fn sequence(event: &SessionEvent) -> usize {
     usize::try_from(event.sequence).unwrap_or(0)

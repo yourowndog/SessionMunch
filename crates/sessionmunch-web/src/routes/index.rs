@@ -53,22 +53,7 @@ fn okf_dialog(state: &WebState) -> Option<OkfDialog> {
     Some(OkfDialog {
         archive_present: receipt.archive_present(),
         archive_path: receipt.archive_path.display().to_string(),
-        size_human: human_bytes(receipt.size_bytes),
+        size_human: sessionmunch_core::text::human_bytes(receipt.size_bytes),
         created_at: receipt.created_at,
     })
-}
-
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }

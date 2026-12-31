@@ -770,7 +770,7 @@ mod tests {
         );
         assert!(
             plugin.contains(
-                "const markerPresent = !!findMarker(cwd); if (CAPTURE_MODE === \"allowlist\" && !markerPresent) return { disposition: \"drop\", payload };"
+                "const markerPresent = !!findMarker(cwd);\n  if (CAPTURE_MODE === \"allowlist\" && !markerPresent) return { disposition: \"drop\", payload };"
             ),
             "allowlist build must carry the marker-presence admit gate: {plugin}"
         );
@@ -788,7 +788,7 @@ mod tests {
         // never equals `"allowlist"`.
         assert!(
             plugin.contains(
-                "const markerPresent = !!findMarker(cwd); if (CAPTURE_MODE === \"allowlist\" && !markerPresent) return { disposition: \"drop\", payload };"
+                "const markerPresent = !!findMarker(cwd);\n  if (CAPTURE_MODE === \"allowlist\" && !markerPresent) return { disposition: \"drop\", payload };"
             )
         );
     }

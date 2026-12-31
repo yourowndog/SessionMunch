@@ -116,7 +116,7 @@ pub struct MoveSessionOutcome {
 ///
 /// Owns the path of the wiki root (`<data_dir>/wiki/`) and a cloneable
 /// [`WriterHandle`] so that every public mutation writes the markdown
-/// file *and* sends a `WriteCmd::UpsertPage` to the store in a single
+/// file *and* sends the page upsert to the store in a single
 /// call — no background-task indexing-after-return (basic-memory #763
 /// lesson).
 ///

@@ -7,6 +7,8 @@
 use anyhow::{Context, Result};
 use tracing::info;
 
+use sessionmunch_core::text::human_bytes;
+
 use crate::cli::BackupArgs;
 use crate::config::Config;
 use crate::http_client::{ServerEndpoint, post_to_file};
@@ -36,19 +38,4 @@ pub async fn run(config: &Config, args: BackupArgs) -> Result<()> {
         human_bytes(size)
     );
     Ok(())
-}
-
-fn human_bytes(n: u64) -> String {
-    const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB"];
-    let mut value = n as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{n} {}", UNITS[0])
-    } else {
-        format!("{value:.2} {}", UNITS[unit])
-    }
 }

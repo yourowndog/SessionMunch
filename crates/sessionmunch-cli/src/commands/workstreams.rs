@@ -83,19 +83,12 @@ fn render_human(summaries: &[ManagedWorkstreamSummary], workspace: &str, project
             output,
             "{marker} {}  {}  [{}]",
             summary.name,
-            humanize_age(&summary.last_active_at),
+            super::humanize_age(&summary.last_active_at),
             harnesses,
         );
         let _ = writeln!(output, "    id: {}", summary.workstream_id);
     }
     output
-}
-
-fn humanize_age(raw: &str) -> String {
-    let Ok(then) = raw.parse::<jiff::Timestamp>() else {
-        return "unknown activity".to_owned();
-    };
-    super::humanize_age_secs((jiff::Timestamp::now() - then).get_seconds())
 }
 
 #[cfg(test)]
