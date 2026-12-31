@@ -306,6 +306,7 @@ pub async fn run_chats(config: &Config, args: ImportChatsArgs) -> Result<()> {
     let provider = match args.provider {
         ChatExportProvider::ChatGpt => HostedChatProvider::ChatGpt,
         ChatExportProvider::Claude => HostedChatProvider::Claude,
+        ChatExportProvider::Gemini => HostedChatProvider::Gemini,
     };
     for value in [&args.workspace, &args.project] {
         if value.trim() != value

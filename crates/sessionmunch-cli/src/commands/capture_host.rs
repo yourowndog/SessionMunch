@@ -46,6 +46,7 @@ pub fn run(config: &Config, command: CaptureHostCommand) -> Result<()> {
             let provider = match args.provider {
                 ChatExportProvider::ChatGpt => HostedChatProvider::ChatGpt,
                 ChatExportProvider::Claude => HostedChatProvider::Claude,
+                ChatExportProvider::Gemini => HostedChatProvider::Gemini,
             };
             let provisional = read_provisional(&args.provisional)?;
             let export =

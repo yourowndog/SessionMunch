@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added `import chats --provider gemini`, which imports Gemini chats from a Google Takeout `MyActivity.json` as searchable `gemini-chat` history. Update the hub before importing from an updated client. (#61)
+
 ### Fixed
 
 - Fixed redundant event queuing and artifact uploads when replaying an unchanged file snapshot after a successful import. (#60)

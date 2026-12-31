@@ -1,6 +1,6 @@
 //! Read explicit user-supplied hosted-chat JSON exports. No credentials,
 //! private endpoints, hidden reasoning, or browser cache access.
-use crate::ExportedTranscript;
+use crate::{ExportedTranscript, gemini_takeout};
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use sessionmunch_core::{AgentKind, NewWorkstreamEvent, Sanitizer, SessionId, WorkstreamEventKind};
@@ -22,6 +22,8 @@ pub enum HostedChatProvider {
     ChatGpt,
     /// Anthropic Claude chat.
     Claude,
+    /// Google Gemini.
+    Gemini,
 }
 
 impl HostedChatProvider {
@@ -31,6 +33,7 @@ impl HostedChatProvider {
         match self {
             Self::ChatGpt => AgentKind::ChatGpt,
             Self::Claude => AgentKind::ClaudeChat,
+            Self::Gemini => AgentKind::GeminiChat,
         }
     }
 }
@@ -92,6 +95,9 @@ pub fn read_hosted_chat_export(
         Value::Object(_) => vec![raw],
         _ => bail!("expected conversation object or array"),
     };
+    if provider == HostedChatProvider::Gemini {
+        return gemini_takeout::parse(&conversations, account, sanitizer);
+    }
     let mut out = HostedChatExport::default();
     for (i, chat) in conversations.iter().enumerate() {
         match parse_chat(chat, provider, account, sanitizer) {
@@ -145,6 +151,7 @@ fn parse_chat(
     let native_id = valid_id(match provider {
         HostedChatProvider::ChatGpt => chat.get("conversation_id").or_else(|| chat.get("id")),
         HostedChatProvider::Claude => chat.get("uuid"),
+        HostedChatProvider::Gemini => bail!("Gemini exports have no conversation records"),
     })
     .context("missing valid conversation UUID")?;
     let agent = provider.agent();
@@ -166,6 +173,7 @@ fn parse_chat(
     let records = match provider {
         HostedChatProvider::ChatGpt => chatgpt_branch(chat, &mut transcript.losses)?,
         HostedChatProvider::Claude => claude_branch(chat, &mut transcript.losses)?,
+        HostedChatProvider::Gemini => bail!("Gemini exports have no conversation records"),
     };
     let mut seen = HashSet::new();
     for record in records {
@@ -180,6 +188,7 @@ fn parse_chat(
         let raw_role = match provider {
             HostedChatProvider::ChatGpt => record.pointer("/author/role"),
             HostedChatProvider::Claude => record.get("sender"),
+            HostedChatProvider::Gemini => None,
         }
         .and_then(Value::as_str);
         let role = match raw_role {
@@ -265,6 +274,7 @@ fn parse_chat(
                         .to_owned()
                 }
             }
+            HostedChatProvider::Gemini => String::new(),
         };
         let content = canonical_visible_text(sanitizer, &text);
         if content.trim().is_empty() {
@@ -315,7 +325,7 @@ fn validate_account(account: &str) -> Result<()> {
 
 /// Portable conversation identity shared by account exports and live
 /// observations: UUIDv5 over (provider, stable account label, native UUID).
-fn hosted_session_id(
+pub(crate) fn hosted_session_id(
     provider: HostedChatProvider,
     account: &str,
     native_id: &str,
@@ -328,7 +338,7 @@ fn hosted_session_id(
 /// digest of the sanitized role/content, so an export and a live observation
 /// of the same final text converge and an edit becomes a new revision.
 /// Never hash the unsanitized content.
-fn visible_event(
+pub(crate) fn visible_event(
     agent: sessionmunch_core::AgentKind,
     native_id: &str,
     message_id: String,
@@ -351,7 +361,7 @@ fn visible_event(
     })
 }
 
-fn set_cursor(transcript: &mut ExportedTranscript) -> Result<()> {
+pub(crate) fn set_cursor(transcript: &mut ExportedTranscript) -> Result<()> {
     let ids: Vec<_> = transcript.events.iter().map(|e| &e.event_id).collect();
     transcript.source_cursor = Some(digest(&serde_json::to_vec(&ids)?));
     Ok(())
@@ -402,6 +412,9 @@ pub fn read_observed_visible_turns(
     account: &str,
     sanitizer: &Sanitizer,
 ) -> Result<HostedChatExport> {
+    if provider == HostedChatProvider::Gemini {
+        bail!("observed turns are not supported for Gemini yet; use --format export");
+    }
     validate_account(account)?;
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let meta = file.metadata()?;
@@ -447,6 +460,7 @@ pub fn read_observed_visible_turns(
             HostedChatProvider::Claude => {
                 matches!(turn.provider.as_str(), "claude" | "claude-chat")
             }
+            HostedChatProvider::Gemini => false,
         };
         if !provider_matches {
             out.losses.push(format!(
