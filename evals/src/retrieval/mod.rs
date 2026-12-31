@@ -66,6 +66,10 @@ pub struct RetrievalArgs {
     /// `evals/models/`, checksum-pinned).
     #[arg(long, default_value = "none")]
     embeddings: String,
+
+    /// Reranker the server applies to page hits before answering.
+    #[arg(long, value_enum, default_value = "none")]
+    reranker: server::EvalReranker,
 }
 
 pub async fn run(args: RetrievalArgs) -> Result<()> {
@@ -115,10 +119,15 @@ pub async fn run(args: RetrievalArgs) -> Result<()> {
         }
         other => bail!("--embeddings must be `none` or `local`, got {other}"),
     };
+    let mode = match args.reranker {
+        server::EvalReranker::None => mode.to_string(),
+        server::EvalReranker::Jev => format!("{mode} + jev reranker"),
+    };
     let server = EvalServer::launch(
         &args.server_bin,
         args.keep_data_dir,
         embeddings,
+        args.reranker,
         models_root.as_deref(),
     )
     .await?;

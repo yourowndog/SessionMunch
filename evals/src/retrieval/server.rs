@@ -2,7 +2,7 @@
 //! benchmark. The whole point of the harness is to measure the shipped
 //! stack, so nothing here reaches into crates directly: the server is
 //! the same binary a user runs, configured for deterministic zero-LLM
-//! operation (no consolidation LLM, no embedder, no reranker).
+//! operation (no consolidation LLM; embedder and reranker only when asked).
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -33,12 +33,22 @@ pub enum EvalEmbeddings {
     Local,
 }
 
+/// Which provider-free reranker the eval server runs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum EvalReranker {
+    /// Fused order as shipped by default.
+    None,
+    /// `SESSIONMUNCH_RERANKER=jev`: the in-process term-coverage scorer.
+    Jev,
+}
+
 impl EvalServer {
     /// Launch `server_bin` on a free loopback port with a fresh data dir.
     pub async fn launch(
         server_bin: &PathBuf,
         keep_data_dir: bool,
         embeddings: EvalEmbeddings,
+        reranker: EvalReranker,
         models_root: Option<&std::path::Path>,
     ) -> Result<Self> {
         let tmp = tempfile::Builder::new()
@@ -78,13 +88,16 @@ impl EvalServer {
         .arg(&data_dir_path)
         .env("SESSIONMUNCH_AUTH_TOKEN", EVAL_AUTH_TOKEN)
         .env("SESSIONMUNCH_CAPTURE_ASSISTANT", "true")
-        // No chat LLM and no reranker in either mode; the embedding env
-        // selects the one nondefault stream under test.
+        // No chat LLM in any mode; the embedding and reranker settings
+        // select what is under test.
         .env_remove("SESSIONMUNCH_LLM_PROVIDER")
         .env_remove("SESSIONMUNCH_RERANKER")
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("LLM_API_KEY");
+        if reranker == EvalReranker::Jev {
+            cmd.env("SESSIONMUNCH_RERANKER", "jev");
+        }
         match embeddings {
             EvalEmbeddings::None => {
                 // Explicit: with 2.0's default-on local embeddings, an
