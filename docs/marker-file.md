@@ -272,11 +272,13 @@ printf '%s\n' '{"session_id":"demo","cwd":"/example/workspace","tool_name":"Edit
       --server-url http://127.0.0.1:49374 --check-capture
 ```
 
-The normal capture contract is intentionally narrow: supported Claude Code,
-OpenCode, Pi, and Antigravity tool events retain only canonical tool family,
-an agent-provided validated call ID when their documented schema proves one,
-and a PostToolUse outcome class. `PreToolUse` never retains commands,
-arguments, paths, input bodies, or arbitrary tool names. `PostToolUse` appends
+The normal capture contract is narrow. Supported Claude Code, OpenCode, Pi, and
+Antigravity tool events keep the tool's name, its family, a validated call ID
+when the agent provides one, the command given to a shell tool, and for
+`PostToolUse` an outcome class. Commands are redacted first and then limited to
+600 bytes. File paths, file contents and the inputs of other tools are not kept.
+**A repository whose marker sets `ignore_paths` keeps only the family**, never the
+tool name or command, because a command can name an excluded path. `PostToolUse` appends
 its existing tool-response/error excerpt and caps the complete rendered body at
 2,000 UTF-8-safe bytes. Antigravity's successful file-edit events fall back to
 the bounded replacement or written-content field in `toolCall.args` because its

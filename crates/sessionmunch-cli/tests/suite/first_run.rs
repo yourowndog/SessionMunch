@@ -204,6 +204,10 @@ mod slow {
                 .contains(first)
                 .then_some(())
         });
+        assert!(
+            !files_containing(&install.path("data"), "cat settings.json").is_empty(),
+            "the command must be recorded"
+        );
         assert_eq!(
             files_containing(&install.path("data"), "Fake-pw-quokka"),
             Vec::<PathBuf>::new(),

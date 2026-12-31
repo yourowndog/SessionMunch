@@ -233,7 +233,7 @@ fn session_summary(tally: &SessionTally<'_>) -> String {
         let mut by_calls: Vec<(&str, usize)> =
             tally.tool_counts.iter().map(|(k, v)| (*k, *v)).collect();
         by_calls.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        // A `tool <family>` title is what `safe_tool_title` writes when the
+        // A `tool <family>` title is what `family_title` writes when the
         // harness's own tool name is not carried through: a partition of the
         // calls, never a name for them. Listing those spends the reader's
         // attention to say "some of the calls touched files and some did

@@ -19,6 +19,7 @@ SessionMunch enforces strict local isolation verified by offline unit and regres
 
 Before observations or markdown files are committed to disk, SessionMunch passes all text through a multi-pass regex sanitizer:
 - **Built-in redactions:** Automatically identifies and redacts API keys (`sk-...`, `ghp_...`, `AKIA...`), bearer tokens, private keys (PEM headers), database connection strings containing passwords (`postgres://user:pass@host`), and sensitive filesystem paths (`~/.ssh`, `~/.aws`, `~/.kube`, `~/.gnupg`).
+- **What hooks record about tools:** The tool's name, the command given to a shell tool and a short excerpt of the output, each redacted before storage. File paths and file contents passed to other tools are not kept. Set `[capture] ignore_paths` in `.sessionmunch.toml` to exclude paths; that also stops commands and tool names being kept for the repository.
 - **Double Opt-in for Assistant Captures:** Assistant turn capture is disabled by default (`capture_assistant = false`). Enabling it requires explicit opt-in on both the server and client hooks.
 
 ---

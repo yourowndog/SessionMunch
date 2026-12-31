@@ -297,11 +297,10 @@ reasons:
   (agentmemory #221) — so there is no synchronous veto channel back to the
   harness, by design.
 - **sessionmunch does not retain the file paths.** For closed-tool agents the
-  stored observation is reduced to a `tool_family` label plus outcome; raw
-  arguments, paths, and tool names are extracted only transiently for
-  denylist matching, then dropped (`CaptureDecision` "never retains raw
-  arguments, paths, or arbitrary tool names"). A consumer can see *that* a file
-  op happened in a session, never *which file*.
+  stored observation has the tool's name, a `tool_family` label, the outcome and,
+  for shell tools, the redacted command. File-tool arguments and paths are read
+  only for exclusion matching, then dropped. A consumer can see *that* a file op
+  happened in a session, not *which file*.
 
 Reversing either — persisting paths, or adding a blocking hook — trades away a
 privacy/bounding invariant or the anti-deadlock invariant. Both stay.

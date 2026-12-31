@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `capture-host enroll --provider gemini` no longer requires `--provisional`. The browser extension now loads on all of gemini.google.com, and still reads only enrolled chats. (#64)
+- Live capture now records the tool's real name and the command given to a shell tool, so a note says what ran instead of "tool non-file". Commands are redacted before storage and limited to 600 bytes. This replaces the earlier promise that hooks never store commands. Repositories with `[capture] ignore_paths` keep the old behaviour. (#67)
 
 ### Fixed
 
@@ -30,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `memory_query` ignoring `include_expired` and `as_of` in passage mode; both are now rejected with a message naming the right option. Mistakes in the caller's arguments are reported as invalid parameters instead of server faults. (#65)
 - Fixed a crash in passage splitting that could stop all writes until the server restarted, when a long section contained characters such as `…`. Long passages now overlap by about 48 words instead of repeating most of the previous passage. (#63)
 - Fixed the `--embeddings local` mode of the retrieval benchmark after the local model change, and a hang when the test server logged heavily. (#63)
+- Fixed handoffs never mentioning that a session stopped while it was working with files. (#67)
 
 ## [0.2.1] - 2026-12-27
 

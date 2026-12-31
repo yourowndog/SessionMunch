@@ -537,7 +537,7 @@ impl HookEnvelope {
         let closed_tool_event = matches!(event, HookEvent::PreToolUse | HookEvent::PostToolUse)
             && closed_tool_agent(agent);
         let title_hint = if closed_tool_event {
-            tool_metadata.as_ref().map(safe_tool_title).or_else(|| {
+            tool_metadata.as_ref().map(tool_title).or_else(|| {
                 (event == HookEvent::PostToolUse && agent == AgentKind::OpenCode)
                     .then(|| legacy_tool_title(event, agent, &raw))
                     .flatten()
@@ -552,7 +552,7 @@ impl HookEnvelope {
             })
         };
         let body_excerpt = if closed_tool_event {
-            safe_tool_body(event, tool_metadata.as_ref(), agent, &raw).or_else(|| {
+            tool_body(event, tool_metadata.as_ref(), agent, &raw, sanitizer).or_else(|| {
                 (event == HookEvent::PostToolUse && agent == AgentKind::OpenCode)
                     .then(|| legacy_tool_body(event, agent, &raw))
                     .flatten()
@@ -662,10 +662,21 @@ const fn closed_tool_agent(agent: AgentKind) -> bool {
     )
 }
 
-fn safe_tool_title(metadata: &ToolObservationMetadata) -> String {
+/// Bytes of a command kept in one observation, leaving room for its output.
+const COMMAND_MAX_BYTES: usize = 600;
+
+/// The harness's own tool name, or a family label when it may not be kept.
+fn tool_title(metadata: &ToolObservationMetadata) -> String {
+    metadata
+        .tool_name
+        .clone()
+        .unwrap_or_else(|| family_title(metadata.tool_family))
+}
+
+fn family_title(family: ToolFamily) -> String {
     format!(
         "tool {}",
-        serde_json::to_string(&metadata.tool_family)
+        serde_json::to_string(&family)
             .unwrap_or_default()
             .trim_matches('"')
     )
@@ -674,7 +685,7 @@ fn safe_tool_title(metadata: &ToolObservationMetadata) -> String {
 /// `true` when `title` is one this module produced from a [`ToolFamily`]
 /// rather than from the harness's own tool name.
 ///
-/// Derived from the same serde representation [`safe_tool_title`] writes, so
+/// Derived from the same serde representation [`family_title`] writes, so
 /// a new `ToolFamily` variant is recognised here without a second edit — the
 /// two cannot drift into disagreeing about what this module emits.
 ///
@@ -687,11 +698,12 @@ pub(crate) fn is_safe_tool_title(title: &str) -> bool {
     })
 }
 
-fn safe_tool_body(
+fn tool_body(
     event: HookEvent,
     metadata: Option<&ToolObservationMetadata>,
     agent: AgentKind,
     raw: &serde_json::Value,
+    sanitizer: &Sanitizer,
 ) -> Option<String> {
     let metadata = metadata?;
     let mut summary = format!(
@@ -704,11 +716,23 @@ fn safe_tool_body(
         summary.push_str("\ntool_call_id: ");
         summary.push_str(id);
     }
+    // Last of the metadata lines: a command may span several lines, and must
+    // not be able to pose as one of the fields above it.
+    let push_command = |summary: &mut String| {
+        if let Some(command) = &metadata.command {
+            summary.push_str("\ncommand: ");
+            summary.push_str(&sanitizer.excerpt(command, COMMAND_MAX_BYTES));
+        }
+    };
     match event {
-        HookEvent::PreToolUse => Some(summary),
+        HookEvent::PreToolUse => {
+            push_command(&mut summary);
+            Some(summary)
+        }
         HookEvent::PostToolUse => {
             summary.push_str("\noutcome: ");
             summary.push_str(tool_observation_outcome(agent, raw).as_str());
+            push_command(&mut summary);
             if metadata.tool_family == crate::capture_policy::ToolFamily::Unknown {
                 return Some(summary);
             }
@@ -1037,7 +1061,7 @@ impl HookEnvelope {
 mod tests {
     use super::*;
 
-    /// The predicate must accept exactly what `safe_tool_title` emits, for
+    /// The predicate must accept exactly what `family_title` emits, for
     /// every `ToolFamily` variant. Inputs are built *through* the writer
     /// rather than written by hand, so the two cannot drift apart on what a
     /// family title looks like.
@@ -1064,13 +1088,10 @@ mod tests {
             }
         }
         for family in every_variant {
-            let written = safe_tool_title(&ToolObservationMetadata {
-                tool_family: family,
-                tool_call_id: None,
-            });
+            let written = family_title(family);
             assert!(
                 is_safe_tool_title(&written),
-                "{written:?} is written by safe_tool_title and must be recognised"
+                "{written:?} is written by family_title and must be recognised"
             );
         }
     }
@@ -1090,7 +1111,7 @@ mod tests {
         ] {
             assert!(
                 !is_safe_tool_title(name),
-                "{name:?} is not something safe_tool_title writes"
+                "{name:?} is not something family_title writes"
             );
         }
     }
@@ -1658,7 +1679,7 @@ mod tests {
             Some("ec33ebf9-0cba-4100-8142-c61503f6c587")
         );
         assert_eq!(env.cwd.as_deref(), Some("/workspace/project"));
-        assert_eq!(env.title_hint.as_deref(), Some("tool non-file"));
+        assert_eq!(env.title_hint.as_deref(), Some("run_command"));
     }
 
     #[test]
@@ -1836,7 +1857,7 @@ mod tests {
             raw.clone(),
         );
         assert_eq!(env.agent, AgentKind::Hermes);
-        assert_eq!(env.title_hint.as_deref(), Some("tool file"));
+        assert_eq!(env.title_hint.as_deref(), Some("write_file"));
         assert_eq!(env.session_id.as_deref(), Some("hermes-session"));
         assert_eq!(env.cwd.as_deref(), Some("/repo"));
 
@@ -1870,7 +1891,7 @@ mod tests {
             raw,
         );
         assert_eq!(env.agent, AgentKind::Pool);
-        assert_eq!(env.title_hint.as_deref(), Some("tool file"));
+        assert_eq!(env.title_hint.as_deref(), Some("edit"));
         assert_eq!(env.session_id.as_deref(), Some("pool-session"));
         assert_eq!(env.cwd.as_deref(), Some("/repo"));
     }
@@ -1904,7 +1925,7 @@ mod tests {
         assert_eq!(env.agent, AgentKind::Zcode);
         assert_eq!(env.session_id.as_deref(), Some("sess_4fc06da3"));
         assert_eq!(env.cwd.as_deref(), Some("/tmp/zcode-capture"));
-        assert_eq!(env.title_hint.as_deref(), Some("tool non-file"));
+        assert_eq!(env.title_hint.as_deref(), Some("Bash"));
     }
 
     /// Body is well-formed JSON but the expected `session_id` /
@@ -2240,12 +2261,16 @@ mod tests {
                 assert_eq!(env.agent, AgentKind::Codex);
                 assert_eq!(env.session_id.as_deref(), Some("native-codex"));
                 assert_eq!(env.cwd.as_deref(), Some("/repo"));
-                assert_eq!(env.title_hint, Some(format!("tool {family}")));
+                assert_eq!(env.title_hint.as_deref(), Some(tool));
                 let body = env.body_excerpt.unwrap();
                 assert!(body.starts_with(&format!(
                     "tool_family: {family}\ntool_call_id: call-native-1"
                 )));
-                assert!(!body.contains("private-input"));
+                assert_eq!(
+                    body.contains("private-input"),
+                    family == "non-file",
+                    "commands are kept, patches are not: {body}"
+                );
                 if event == "PostToolUse" {
                     assert!(body.contains("outcome: unknown"));
                     assert!(body.contains(text));
@@ -2336,7 +2361,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_tool_summaries_keep_only_safe_metadata_and_cap_total_body() {
+    fn closed_tool_summaries_keep_the_command_and_cap_total_body() {
         let fixtures = [
             (
                 "claude-code",
@@ -2368,7 +2393,8 @@ mod tests {
             );
             let pre_body = pre.body_excerpt.expect("pre summary");
             assert!(pre_body.contains(id));
-            for sentinel in ["SENTINEL_COMMAND", "SENTINEL_PATH", "SENTINEL_OUTPUT"] {
+            assert!(pre_body.ends_with("\ncommand: SENTINEL_COMMAND"));
+            for sentinel in ["SENTINEL_PATH", "SENTINEL_OUTPUT"] {
                 assert!(!pre_body.contains(sentinel));
             }
             let post = HookEnvelope::from_query_and_body(
@@ -2394,8 +2420,60 @@ mod tests {
         assert!(long.body_excerpt.unwrap().len() <= 2_000);
     }
 
+    fn claude_tool(event: &str, raw: serde_json::Value) -> HookEnvelope {
+        HookEnvelope::from_query_and_body(
+            HookQuery {
+                event: event.into(),
+                agent: Some("claude-code".into()),
+                ..Default::default()
+            },
+            raw,
+        )
+    }
+
     #[test]
-    fn unknown_closed_tool_post_never_includes_output_or_name() {
+    fn a_command_is_redacted_before_it_is_shortened() {
+        let padding = "x".repeat(COMMAND_MAX_BYTES - 20);
+        let env = claude_tool(
+            "PostToolUse",
+            serde_json::json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": format!("echo {padding} && PGPASSWORD=Fake-pw psql")},
+                "tool_response": "OUTPUT",
+            }),
+        );
+        let body = env.body_excerpt.unwrap();
+        assert!(!body.contains("Fake"), "{body}");
+        assert!(body.ends_with("\n---\nOUTPUT"), "{body}");
+    }
+
+    /// A command can name an excluded path, so a repository that excludes any
+    /// keeps the family label only.
+    #[test]
+    fn capture_exclusions_withhold_the_command_and_tool_name() {
+        let env = claude_tool(
+            "PreToolUse",
+            serde_json::json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": "cat secret/plan.txt"},
+                "_sessionmunch_capture": {"policy_state": "active"},
+            }),
+        );
+        assert_eq!(env.title_hint.as_deref(), Some("tool non-file"));
+        assert_eq!(env.body_excerpt.as_deref(), Some("tool_family: non-file"));
+    }
+
+    #[test]
+    fn a_tool_name_that_is_not_an_identifier_becomes_a_family_label() {
+        let env = claude_tool(
+            "PreToolUse",
+            serde_json::json!({"tool_name": "ignore this\nand that", "tool_input": {}}),
+        );
+        assert_eq!(env.title_hint.as_deref(), Some("tool unknown"));
+    }
+
+    #[test]
+    fn unknown_closed_tool_post_never_includes_output() {
         let env = HookEnvelope::from_query_and_body(
             HookQuery {
                 event: "post-tool-use".into(),
@@ -2417,7 +2495,7 @@ mod tests {
         for (agent, pre_raw, post_raw, id) in [
             (
                 "claude-code",
-                serde_json::json!({"tool_name":"Bash","tool_input":{"command":"PRE_COMMAND_SENTINEL"},"tool_use_id":"claude-pair"}),
+                serde_json::json!({"tool_name":"Bash","tool_input":{"path":"PRE_PATH_SENTINEL"},"tool_use_id":"claude-pair"}),
                 serde_json::json!({"tool_name":"Bash","tool_use_id":"claude-pair","output":"POST_OUTPUT"}),
                 "claude-pair",
             ),

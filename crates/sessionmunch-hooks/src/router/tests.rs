@@ -8627,7 +8627,7 @@ async fn codex_native_tools_are_sanitized_scoped_and_idempotent_until_session_en
                 serde_json::json!({
                     "session_id": sid.to_string(), "cwd": "/repo", "turn_id": "turn-1",
                     "hook_event_name": event, "tool_name": "Bash",
-                    "tool_use_id": "call-native-1", "tool_input": {"command": "PRIVATE_INPUT"},
+                    "tool_use_id": "call-native-1", "tool_input": {"command": "deploy PRIVATE_CONTENT"},
                     "tool_response": {"content": [{"type": "text", "text": format!("{project}: PRIVATE_CONTENT")} ]},
                 }),
             )
@@ -8673,7 +8673,7 @@ async fn codex_native_tools_are_sanitized_scoped_and_idempotent_until_session_en
             .unwrap();
         assert_eq!(
             pre.body,
-            "tool_family: non-file\ntool_call_id: call-native-1"
+            "tool_family: non-file\ntool_call_id: call-native-1\ncommand: deploy [REDACTED:custom]"
         );
         let post = observations
             .iter()
@@ -8682,7 +8682,7 @@ async fn codex_native_tools_are_sanitized_scoped_and_idempotent_until_session_en
         assert_eq!(
             post.body,
             format!(
-                "tool_family: non-file\ntool_call_id: call-native-1\noutcome: unknown\n---\n{project}: [REDACTED:custom]"
+                "tool_family: non-file\ntool_call_id: call-native-1\noutcome: unknown\ncommand: deploy [REDACTED:custom]\n---\n{project}: [REDACTED:custom]"
             )
         );
         assert!(
@@ -9531,18 +9531,24 @@ fn open_questions_extracts_question_mark_prompt() {
     assert!(q[0].contains("return type"));
 }
 
-/// The fixture title must come from `canonical_tool_name`, the same
-/// function the ingest path uses. An earlier version of this test passed
-/// a literal `"edit"`, which production never emits — so the heuristic
-/// was dead code while the test stayed green.
+/// The observation comes from the real envelope: this check was once dead
+/// code because a handwritten fixture differed from what ingest stores.
 #[test]
 fn open_questions_detects_abnormal_exit_after_file_activity() {
+    let edit = HookEnvelope::from_query_and_body(
+        HookQuery {
+            event: "PostToolUse".into(),
+            agent: Some("claude-code".into()),
+            ..Default::default()
+        },
+        serde_json::json!({"tool_name": "Edit", "tool_response": "ok"}),
+    );
     let obs = vec![
         mk_obs(ObservationKind::UserPrompt, "fix bug", "fix the bug"),
         mk_obs(
             ObservationKind::PostToolUse,
-            canonical_tool_name(ToolFamily::File),
-            "tool_family: file\noutcome: unknown",
+            edit.title_hint.as_deref().unwrap(),
+            edit.body_excerpt.as_deref().unwrap(),
         ),
         // No Stop observation — session ended mid-task.
     ];
@@ -9553,11 +9559,9 @@ fn open_questions_detects_abnormal_exit_after_file_activity() {
     assert!(q[1].contains("working tree"), "got: {q:?}");
 }
 
-/// Guard against the regression this heuristic already had once: only
-/// titles the ingest path can actually produce may drive it, so a raw
-/// tool name must NOT trigger the file branch.
+/// Only the recorded tool family drives the file check, never the tool name.
 #[test]
-fn open_questions_ignores_raw_tool_names_production_never_emits() {
+fn open_questions_ignores_tool_names_without_a_file_family() {
     for bogus in ["edit", "write", "patch", "Edit"] {
         let obs = vec![
             mk_obs(ObservationKind::UserPrompt, "fix bug", "fix the bug"),
@@ -9566,8 +9570,7 @@ fn open_questions_ignores_raw_tool_names_production_never_emits() {
         let q = derive_open_questions(&obs, &Some("fix the bug".to_string()));
         assert!(
             q.iter().all(|s| !s.contains("without a normal stop")),
-            "title {bogus:?} is not a canonical tool family and must not \
-                 drive the file heuristic; got: {q:?}"
+            "title {bogus:?} must not drive the file check; got: {q:?}"
         );
     }
 }
