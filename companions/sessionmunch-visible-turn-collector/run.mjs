@@ -14,7 +14,7 @@
 // (see README.md).
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,11 +120,17 @@ export async function launch(executable, { args = ISOLATION_FLAGS, prepareProfil
       } finally {
         if (child.exitCode === null) child.kill("SIGKILL");
         await exited;
-        rmSync(profileDir, { recursive: true, force: true });
-        // Helper processes can recreate cache dirs just after the main
-        // process exits; remove again once they have settled.
-        await new Promise((r) => setTimeout(r, 500));
-        rmSync(profileDir, { recursive: true, force: true });
+        // Helper processes can still write to the profile, or recreate cache
+        // dirs, just after the main process exits: remove until it stays gone.
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            rmSync(profileDir, { recursive: true, force: true });
+          } catch (error) {
+            if (attempt >= 20) throw error;
+          }
+          await new Promise((r) => setTimeout(r, 500));
+          if (!existsSync(profileDir) || attempt >= 20) break;
+        }
       }
     },
   };

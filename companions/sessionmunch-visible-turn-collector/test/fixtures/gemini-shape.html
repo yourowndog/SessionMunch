@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- SYNTHETIC fixture modelling the two gemini.google.com layouts described in
+     published page samples (December 2026). Not provider markup. The chat ID
+     comes from the hash (#/app/<id>); add ?layout=react for the React shape. -->
+<html><head><meta charset="utf-8"><title>synthetic gemini-shape</title>
+<style>.cdk-visually-hidden{position:absolute;clip:rect(0 0 0 0);height:1px;width:1px;overflow:hidden}pre{white-space:pre}</style></head>
+<body><div id="send"></div><div data-chat-scrollport><article id="thread"></article></div>
+<script>
+"use strict";
+const REACT = new URLSearchParams(location.search).get("layout") === "react";
+const thread = document.getElementById("thread");
+const setStop = (on) => { document.getElementById("send").innerHTML = on ? '<div class="send-button stop"><button>x</button></div>' : ""; };
+// Append one exchange. `id` is 16 hex; pass null for a reply without an ID.
+function exchange(id, question, answerHtml, busy = false) {
+  const el = document.createElement("div");
+  if (REACT) {
+    el.innerHTML = `<section data-test-id="user-query"><div data-testid="user-prompt-content"><p></p></div><div data-testid="user-turn-actions"><button>Edit</button></div></section>
+      <section data-test-id="model-response" data-turn-status="${busy ? "streaming" : "settled"}"><div data-model-response-turn-id="${id ? "r_" + id : ""}"></div><div data-testid="chat-response-action-bar"><button>Copy</button></div></section>`;
+    el.querySelector("p").textContent = question;
+  } else {
+    el.className = "conversation-container";
+    if (id) el.id = id;
+    el.innerHTML = `<user-query><div class="query-text"><h5 class="cdk-visually-hidden">You said</h5><p class="query-text-line"></p></div><button>Edit</button></user-query>
+      <model-response><model-thoughts><div class="markdown">hidden reasoning</div></model-thoughts><message-content ${id ? `id="message-content-id-r_${id}"` : ""}><div class="markdown markdown-main-panel" aria-busy="${busy}"></div></message-content><button>Copy</button></model-response>`;
+    el.querySelector("p").textContent = question;
+  }
+  thread.appendChild(el);
+  setAnswer(el, answerHtml);
+  return el;
+}
+function setAnswer(el, html) { el.querySelector(REACT ? "[data-model-response-turn-id]" : ".markdown-main-panel").innerHTML = html; }
+function settle(el) {
+  if (REACT) el.querySelector("[data-turn-status]").setAttribute("data-turn-status", "settled");
+  else el.querySelector(".markdown-main-panel").setAttribute("aria-busy", "false");
+  setStop(false);
+}
+function resume(el) {
+  if (REACT) el.querySelector("[data-turn-status]").setAttribute("data-turn-status", "streaming");
+  else el.querySelector(".markdown-main-panel").setAttribute("aria-busy", "true");
+  setStop(true);
+}
+</script></body></html>

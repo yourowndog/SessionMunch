@@ -31,7 +31,8 @@ use crate::config::Config;
 use crate::host_env::HostEnv;
 use crate::http_client::ServerEndpoint;
 use sessionmunch_workstream::{
-    HostedChatProvider, read_hosted_chat_export, read_observed_visible_turns,
+    HostedChatExport, HostedChatProvider, drop_live_captured, read_hosted_chat_export,
+    read_observed_visible_turns,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -321,6 +322,14 @@ pub async fn run_chats(config: &Config, args: ImportChatsArgs) -> Result<()> {
             ));
         }
     }
+    if !args.skip_observed.is_empty()
+        && (provider != HostedChatProvider::Gemini
+            || !matches!(args.format, ChatInputFormat::Export))
+    {
+        return Err(anyhow!(
+            "--skip-observed applies only to --provider gemini --format export"
+        ));
+    }
     let cutoff = match &args.since {
         Some(since) => strict_cutoff(since, SystemTime::now())?,
         None => None,
@@ -391,12 +400,21 @@ pub async fn run_chats(config: &Config, args: ImportChatsArgs) -> Result<()> {
         losses: Vec::new(),
     };
     let mut failed = false;
+    // An unreadable or damaged file must not silently import duplicates.
+    let mut live = HostedChatExport::default();
+    for path in &args.skip_observed {
+        let read = read_observed_visible_turns(path, provider, &args.account, &sanitizer)?;
+        if !read.losses.is_empty() {
+            return Err(anyhow!("{}: {}", path.display(), read.losses.join("; ")));
+        }
+        live.chats.extend(read.chats);
+    }
     for path in &args.files {
         let read = match args.format {
             ChatInputFormat::Export => read_hosted_chat_export,
             ChatInputFormat::Observed => read_observed_visible_turns,
         };
-        let decoded = match read(path, provider, &args.account, &sanitizer) {
+        let mut decoded = match read(path, provider, &args.account, &sanitizer) {
             Ok(value) => value,
             Err(error) => {
                 report.losses.push(format!("{}: {error}", path.display()));
@@ -404,6 +422,9 @@ pub async fn run_chats(config: &Config, args: ImportChatsArgs) -> Result<()> {
                 continue;
             }
         };
+        if !live.chats.is_empty() {
+            drop_live_captured(&mut decoded, &live)?;
+        }
         if !decoded.losses.is_empty() {
             failed = true;
         }

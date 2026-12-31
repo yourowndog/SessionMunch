@@ -3,7 +3,6 @@
 //! against a native Claude Code transcript store, and `search-events` over
 //! the result — no LLM, no summary in between.
 
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -40,33 +39,38 @@ impl Drop for Hub {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
+/// Start a hub on a port the kernel picks and read that port from its log.
+/// Reserving a port first and handing it to the child lets two parallel tests
+/// receive the same one, and then both talk to whichever hub bound it.
 fn start_hub(data_dir: &Path, home: &Path) -> (Hub, String) {
-    let port = free_port();
-    let url = format!("http://127.0.0.1:{port}");
-    let hub = child(data_dir, home, &url)
-        .args(["serve", "--transport", "http", "--bind"])
-        .arg(format!("127.0.0.1:{port}"))
+    let log = data_dir.with_extension("log");
+    let hub = child(data_dir, home, "http://127.0.0.1:1")
+        .args(["serve", "--transport", "http", "--bind", "127.0.0.1:0"])
+        .env("RUST_LOG", "info")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&log).expect("create hub log"))
         .spawn()
         .expect("spawn serve");
     let hub = Hub(hub);
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return (hub, url);
+        let text = std::fs::read(&log).unwrap_or_default();
+        if let Some(port) = listening_port(&String::from_utf8_lossy(&text)) {
+            return (hub, format!("http://127.0.0.1:{port}"));
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("hub never started listening on {url}");
+    panic!("hub never started listening; see {}", log.display());
+}
+
+/// The port in the hub's complete "server ready" log line, if it is there yet.
+fn listening_port(log: &str) -> Option<u16> {
+    let line = log
+        .split_inclusive('\n')
+        .find(|line| line.contains("MCP HTTP server ready") && line.ends_with('\n'))?;
+    let port = line.split("127.0.0.1:").nth(1)?;
+    let end = port.find(|c: char| !c.is_ascii_digit())?;
+    port[..end].parse().ok()
 }
 
 fn write_claude_transcript(home: &Path) {
@@ -537,6 +541,38 @@ fn hosted_chat_exports_are_searchable_and_account_scoped() {
     assert_eq!(first["events_delivered"], 2, "{first}");
     let replay = run_json(&mut import_gemini(&second_data, "hosted"));
     assert_eq!(replay["events_already_known"], 2, "{replay}");
+    // The same exchange captured live is skipped only when its file is named.
+    let live = tmp.path().join("observed-gemini.ndjson");
+    let line = |role: &str, text: &str| {
+        serde_json::json!({"schema":"sessionmunch.observed-visible-turn.v1","provider":"gemini",
+            "conversation_id":"0123456789abcdef","message_id":"r_00000000000000aa","role":role,
+            "final":true,"text":text,"observed_at":"2026-12-01T10:00:20Z"})
+    };
+    std::fs::write(
+        &live,
+        format!(
+            "{}\n{}\n",
+            line("user", "geminihostedcanary"),
+            line("assistant", "reply")
+        ),
+    )
+    .unwrap();
+    let skipped = run_json(
+        import_gemini(&second_data, "hosted")
+            .arg("--dry-run")
+            .arg("--skip-observed")
+            .arg(&live),
+    );
+    assert_eq!(skipped["harnesses"][0]["events_queued"], 0, "{skipped}");
+    // A damaged live file stops the import instead of storing duplicates.
+    std::fs::write(&live, "{").unwrap();
+    let damaged = import_gemini(&second_data, "hosted")
+        .arg("--dry-run")
+        .arg("--skip-observed")
+        .arg(&live)
+        .output()
+        .unwrap();
+    assert!(!damaged.status.success());
     // Private history never follows the chat identity into another scope.
     let moved = import_gemini(&second_data, "elsewhere").output().unwrap();
     assert!(!moved.status.success());
@@ -1071,7 +1107,7 @@ fn observed_visible_turns_converge_with_export_and_replay() {
     let first = import(&node_data, "observed", &live);
     assert_eq!(first["events_delivered"], 3, "{first}");
     let notes = first["harnesses"][0]["losses"].to_string();
-    for expected in ["1 non-final", "1 turns without a native message UUID"] {
+    for expected in ["1 non-final", "1 turns without a native message ID"] {
         assert!(notes.contains(expected), "{expected}: {first}");
     }
     let excluded = &first["harnesses"][0]["cutoff_excluded"];
