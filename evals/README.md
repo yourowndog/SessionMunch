@@ -178,8 +178,8 @@ Measures the real retrieval stack against
 haystacks). Nothing is mocked:
 
 1. a real `sessionmunch serve` subprocess starts on a fresh temp data dir
-   (zero-LLM: no consolidation LLM, no embedder, no reranker — fully
-   deterministic and offline);
+   (zero-LLM: no consolidation LLM, and by default no embedder or
+   reranker — fully deterministic and offline);
 2. each question's haystack replays through `POST /hook/batch` at the
    production hook cadence (`session-start`, `user-prompt-submit` per
    user turn, `stop` with the opt-in assistant excerpt per assistant
@@ -199,6 +199,7 @@ on upstream drift.
 cargo build --release -p sessionmunch-cli   # the server under test
 cargo run --release -p sessionmunch-eval -- retrieval --fetch   # full 500
 cargo run -p sessionmunch-eval -- retrieval --sample 10         # smoke
+cargo run --release -p sessionmunch-eval -- retrieval --reranker jev   # A/B the local scorer
 ```
 
 Output: a per-category table on stdout plus

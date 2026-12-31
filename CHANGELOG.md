@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added `import chats --provider gemini`, which imports Gemini chats from a Google Takeout `MyActivity.json` as searchable `gemini-chat` history. Update the hub before importing from an updated client. (#61)
+- Added reranker comparison, question sampling and saved candidates to the retrieval benchmark, with measured results for the local `jev` scorer and hosted JEV. (#63)
 
 ### Fixed
 
@@ -21,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed redundant event queuing and artifact uploads when replaying an unchanged file snapshot after a successful import. (#60)
 - Corrected the install and upgrade guides, which described AUR and Docker Hub packages that are not published. (#65)
 - Fixed `memory_query` ignoring `include_expired` and `as_of` in passage mode; both are now rejected with a message naming the right option. Mistakes in the caller's arguments are reported as invalid parameters instead of server faults. (#65)
+- Fixed a crash in passage splitting that could stop all writes until the server restarted, when a long section contained characters such as `…`. Long passages now overlap by about 48 words instead of repeating most of the previous passage. (#63)
+- Fixed the `--embeddings local` mode of the retrieval benchmark after the local model change, and a hang when the test server logged heavily. (#63)
 
 ## [0.2.1] - 2026-12-27
 

@@ -121,6 +121,7 @@ mod tests {
         ids.iter()
             .map(|session_uuid| Retrieved {
                 session_uuid: *session_uuid,
+                ..Retrieved::default()
             })
             .collect()
     }
