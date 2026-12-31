@@ -127,11 +127,19 @@ pub enum ToolFamily {
     Unknown,
 }
 
-/// Safe, closed-schema tool metadata suitable for an observation body.
+/// Bounded tool metadata for an observation, read from a closed schema.
+///
+/// `tool_name` and `command` are untrusted text: redact before storing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ToolObservationMetadata {
     pub(crate) tool_family: ToolFamily,
     pub(crate) tool_call_id: Option<String>,
+    /// The harness's own name for the tool. Absent when the repository has
+    /// capture exclusions, or when the name is not a plain identifier.
+    pub(crate) tool_name: Option<String>,
+    /// What a shell tool was asked to run. Absent when the repository has
+    /// capture exclusions, because a command can name an excluded path.
+    pub(crate) command: Option<String>,
 }
 
 /// Safe outcome class for a completed tool call.
@@ -197,34 +205,41 @@ pub(crate) fn tool_observation_metadata(
         AgentKind::Pool => (object.get("tool_name")?.as_str()?, None),
         _ => return None,
     };
+    let input = match agent {
+        AgentKind::AntigravityCli => object.get("toolCall")?.get("args"),
+        AgentKind::OpenCode | AgentKind::Pi => object.get("args"),
+        _ => object.get("tool_input"),
+    };
     // PreToolUse needs a proven input shape. PostToolUse deliberately does
     // not: established adapters commonly omit inputs from their response.
-    let has_args = !require_input
-        || match agent {
-            AgentKind::AntigravityCli => object.get("toolCall")?.get("args").is_some(),
-            _ => object
-                .get(
-                    if matches!(
-                        agent,
-                        AgentKind::ClaudeCode
-                            | AgentKind::CommandCode
-                            | AgentKind::Codex
-                            | AgentKind::Hermes
-                            | AgentKind::KiroCli
-                            | AgentKind::Pool
-                            | AgentKind::Zcode
-                    ) {
-                        "tool_input"
-                    } else {
-                        "args"
-                    },
-                )
-                .is_some(),
-        };
-    has_args.then(|| ToolObservationMetadata {
-        tool_family: family(name),
+    if require_input && input.is_none() {
+        return None;
+    }
+    let tool_family = family(name);
+    // Clients attach the protocol only when exclusions are active or invalid.
+    let has_exclusions = object.contains_key("_sessionmunch_capture");
+    Some(ToolObservationMetadata {
+        tool_family,
         tool_call_id: id.filter(|id| valid_call_id(id)).map(str::to_owned),
+        tool_name: (!has_exclusions && valid_call_id(name)).then(|| name.to_owned()),
+        command: input
+            .filter(|_| !has_exclusions && tool_family == ToolFamily::NonFile)
+            .and_then(shell_command),
     })
+}
+
+/// The command line in a shell tool's input: a string, or an argument vector.
+fn shell_command(input: &Value) -> Option<String> {
+    let command = match input.get("command").or_else(|| input.get("CommandLine"))? {
+        Value::String(line) => line.trim().to_owned(),
+        Value::Array(args) => args
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?
+            .join(" "),
+        _ => return None,
+    };
+    (!command.is_empty()).then_some(command)
 }
 
 /// Extracts an outcome only where the adapter protocol proves its meaning.

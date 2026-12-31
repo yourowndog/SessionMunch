@@ -893,19 +893,18 @@ pub(super) fn derive_open_questions(
     // Heuristic 2: file activity with no subsequent Stop → the session ended
     // abnormally while working in the tree.
     //
-    // The signal is the tool *family*, not the tool name. A PostToolUse
-    // observation's title is `canonical_tool_name(tool_family)`, which is
-    // only ever "file" / "search-list" / "non-file" / "unknown" — the
-    // reserved protocol deliberately carries no raw tool names. Matching
-    // "edit"/"write"/"patch" against that title can never succeed.
-    //
-    // That same closed schema means read and write are indistinguishable:
-    // `ToolFamily::File` covers both, and `ToolOutcome` is only
-    // success/error/unknown. So this cannot honestly claim changes were
-    // made — only that the session touched files and then ended without a
-    // normal Stop, which is worth telling the receiver either way.
+    // The signal is the tool *family* on the body's first line; the title is
+    // the harness's own tool name. Read and write share one family, so this
+    // cannot claim changes were made, only that the session touched files and
+    // then ended without a normal Stop.
     if let Some(tool) = last_tool {
-        let touched_files = tool.title == canonical_tool_name(ToolFamily::File);
+        let file = canonical_tool_name(ToolFamily::File);
+        let touched_files = tool
+            .body
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("tool_family: "))
+            == Some(file);
         if touched_files && last_stop.is_none() {
             return vec![
                 "Session ended without a normal stop while working with files".into(),
