@@ -58,7 +58,7 @@ The collector also ships as an unpacked MV3 extension prototype for the local ca
 
 | File | Role |
 |---|---|
-| `extension/manifest.json` | MV3. Permission `nativeMessaging` only: no storage, cookies, scripting or host permissions. Content scripts match `claude.ai/chat/*` and `chatgpt.com/c/*`. |
+| `extension/manifest.json` | MV3. Permission `nativeMessaging` only: no storage, cookies, scripting or host permissions. Content scripts match `claude.ai/chat/*`, `chatgpt.com/c/*` and `gemini.google.com/*` (the whole site, because a chat opened from the Gemini home page loads no new page). The page is still not read until the open chat is enrolled. |
 | `extension/content.js` | Runs the collector with the provisional lane on and hands records to the worker. Keeps text in memory only. |
 | `extension/background.js` | Bridges records to `com.sessionmunch.capture_host` through `transport.js`. |
 | `transport.js` | Memory-only, ACK-gated queue (details below). |
@@ -75,6 +75,7 @@ The collector also ships as an unpacked MV3 extension prototype for the local ca
 - Claude: per-role selectors and `data-is-streaming` finality.
 - ChatGPT: `h4` heading turns, with assistant finality `unknown`.
 - Selectors marked `UNVERIFIED` were not observed live.
+- Gemini: both page layouts (Angular and React). See "Gemini" below.
 
 **Identity and lanes.** The browser never scrubs, hashes or derives identity; the Rust host and importer are the sole authority.
 - Turns with a native message UUID go to the canonical lane.
@@ -98,7 +99,7 @@ Without those variables, the tests that need them are skipped.
 
 **Queue status (read-only).** `extension/status.html` shows the background
 transport counters: `pending`, `connected`, `open`, `stopped`, `acked`,
-`sent`, `reconnects` and a `rejected` total. Open
+`sent`, `reconnects`, a `rejected` total and `page_shape`. Open
 `chrome-extension://<extension id>/status.html` in the same browser profile.
 It sends the existing `{type: "status"}` message and shows numbers and state
 names only, never turn text, conversation IDs or credentials. It is not
@@ -128,7 +129,27 @@ background worker strips the collector's NDJSON `schema` tag before sending a
 canonical turn, because the host's raw turn frame rejects unknown fields.
 Tests cover these rules with synthetic fixtures only.
 
+**Gemini.** Gemini renders the server's exchange ID (`r_` and 16 hex digits)
+on each reply. The prompt has no ID of its own.
+
+- A message is identified by chat ID, exchange ID and role. A prompt takes the
+  ID of the reply directly after it, never a later one. Conflicting or missing
+  IDs leave the turn provisional.
+- Only an exchange seen while it streams is canonical (`livePairOnly`).
+  History already on the page has no time and may also come from a Takeout
+  import, so it stays provisional. This includes the first exchange of a new
+  chat, which happens before the chat can be enrolled, and an old reply
+  regenerated under the same ID after a page reload.
+- New text under the same exchange ID is a new revision. A new exchange ID is a
+  new message.
+- Text is read from the rendered page without buttons, code-block headers,
+  screen-reader labels or model thoughts.
+- If an enrolled Gemini chat shows no recognizable message or no usable ID for
+  20 seconds, the toolbar icon shows `!` and the status page reports
+  `page_shape` as `no_turns` or `no_ids`. Google has probably changed the page.
+
 **Not yet proven:**
+- the Gemini selectors, and whether regenerating a reply keeps its exchange ID, on a real enrolled chat (the profile follows published page samples);
 - live enrollment;
 - real provider DOM nesting for the `UNVERIFIED` selectors;
 - the resolver attribute shapes above on today's provider pages (observed live in December 2026, not re-verified here);

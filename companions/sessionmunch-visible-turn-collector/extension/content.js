@@ -10,7 +10,7 @@
     let provider = null;
     if (host === "claude.ai" || (isLoopbackTest && location.pathname.startsWith("/chat/"))) provider = "claude";
     else if (host === "chatgpt.com" || (isLoopbackTest && location.pathname.startsWith("/c/"))) provider = "chatgpt";
-    else if (host === "gemini.google.com" || (isLoopbackTest && /^\/(?:u\/\d+\/)?app\//.test(location.pathname))) provider = "gemini";
+    else if (host === "gemini.google.com" || (isLoopbackTest && /^\/(?:u\/\d+\/)?(?:app|gem)\//.test(location.pathname))) provider = "gemini";
     if (!provider) return null;
     const profile = PROFILES[provider];
     const match = (profile.pathOnly ? location.pathname : location.href).match(new RegExp(profile.conversationIdPattern));
@@ -24,8 +24,32 @@
   let checkToken = 0;
   let pendingKey = null;
   let activeProvisional = false;
+  // How long an enrolled Gemini chat may show no recognizable message or ID
+  // before the toolbar says so (loading and streaming are normal gaps).
+  const SHAPE_GRACE_MS = 20000;
+  let badSince = null;
+  let reportedShape = "ok";
+
+  function reportShape(shape) {
+    if (shape === reportedShape) return;
+    reportedShape = shape;
+    chrome.runtime.sendMessage({ type: "page_shape", shape }, () => void chrome.runtime.lastError);
+  }
+
+  function checkShape(collector) {
+    const shape = collector.shape();
+    if (shape === "ok") {
+      badSince = null;
+      reportShape("ok");
+      return;
+    }
+    if (badSince === null) badSince = Date.now();
+    if (Date.now() - badSince >= SHAPE_GRACE_MS) reportShape(shape);
+  }
 
   function stopActive() {
+    badSince = null;
+    reportShape("ok");
     if (drainTimer !== null) {
       clearInterval(drainTimer);
       drainTimer = null;
@@ -56,6 +80,7 @@
         stopActive();
         return;
       }
+      if (target.provider === "gemini") checkShape(collector);
       const canonical = collector.drain();
       const provisionalBatch = collector.drainProvisional();
       if (canonical.length === 0 && provisionalBatch.length === 0) return;

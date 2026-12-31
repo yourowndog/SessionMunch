@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added `import chats --provider gemini`, which imports Gemini chats from a Google Takeout `MyActivity.json` as searchable `gemini-chat` history. Update the hub before importing from an updated client. (#61)
 - Added reranker comparison, question sampling and saved candidates to the retrieval benchmark, with measured results for the local `jev` scorer and hosted JEV. (#63)
+- Live browser capture now stores Gemini chats in the importable lane, identified by Gemini's own chat and exchange IDs, on both of Gemini's page layouts and in Gem chats. Only exchanges seen while they stream are stored this way. The extension's toolbar icon shows `!` when an enrolled Gemini chat no longer has recognizable messages or IDs. (#64)
+- Added `import chats --skip-observed`, which leaves out exchanges of a Gemini Takeout export that were already captured live. (#64)
+
+### Changed
+
+- `capture-host enroll --provider gemini` no longer requires `--provisional`. The browser extension now loads on all of gemini.google.com, and still reads only enrolled chats. (#64)
 
 ### Fixed
 

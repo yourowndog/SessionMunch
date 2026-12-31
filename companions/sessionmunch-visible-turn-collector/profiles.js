@@ -50,26 +50,53 @@ globalThis.__sessionmunchProfiles = {
     defaultFinality: { user: "final", assistant: "unknown" },
     authWallSelector: 'a[href="/login"], input[type="email"]', // UNVERIFIED (Track A/B watchout)
   },
-  // UNVERIFIED: Gemini selectors not yet verified against live DOM; provisional-only.
+  // Two page layouts are live: Angular (`user-query` / `model-response`
+  // elements) and React (`section[data-test-id]`). Both render the server's
+  // exchange ID, `r_<16 hex>`, on the reply; the prompt has none of its own and
+  // is identified by its exchange ID plus role. Shapes come from published page
+  // samples (December 2026) and are UNVERIFIED on an enrolled chat.
   gemini: {
-    conversationIdPattern: "^/(?:u/\\d+/)?app/([A-Za-z0-9_-]+)/?$",
+    conversationIdPattern: "^/(?:u/\\d+/)?(?:app|gem/[^/]+)/([A-Za-z0-9_-]+)/?$",
     pathOnly: true,
     roleSelectors: {
-      user: "user-query .query-text",
-      assistant: "model-response .markdown.markdown-main-panel",
+      user: 'user-query, section[data-test-id="user-query"]',
+      assistant: 'model-response, section[data-test-id="model-response"]',
     },
-    // Provisional-only: never derive canonical identity for Gemini.
-    messageIdResolver() { return null; },
-    occurredAtResolver(element) {
-      const row = element.closest && element.closest("[data-message-id]");
-      const t = row && row.querySelector && row.querySelector("time[datetime]");
-      const val = t && t.getAttribute ? t.getAttribute("datetime") : null;
-      return val && !Number.isNaN(Date.parse(val)) ? val : null;
+    textSelectors: {
+      user: '.query-text, [data-testid="user-prompt-content"]',
+      assistant: 'message-content .markdown-main-panel, [data-model-response-turn-id]',
     },
-    textExcludeSelectors: ["model-thoughts", "button"],
-    globalStreamingSelector: 'button[aria-label*="Stop" i]',
-    streamingSelectors: { assistant: '[data-is-streaming="true"]' },
-    finalSelectors: { assistant: '[data-is-streaming="false"]' },
+    // Labels, icons and controls drawn inside a message are not its text.
+    textSkipSelector: "button, mat-icon, model-thoughts, .cdk-visually-hidden, .code-block-decoration, [data-hide-from-message-actions], [data-suppress-highlight-to-ask]",
+    // History has no time and may also come from a Takeout import, so only an
+    // exchange seen while it streams is canonical.
+    livePairOnly: true,
+    messageIdResolver(element, role) {
+      const ID = /^r_[0-9a-f]{16}$/;
+      const only = (values) => {
+        const ids = [...new Set(values.filter((v) => ID.test(v || "")))];
+        return ids.length === 1 ? ids[0] : null;
+      };
+      const container = element.closest(".conversation-container");
+      if (container) {
+        // One container is one exchange; its ID must agree with the reply's.
+        if (container.querySelectorAll("user-query").length > 1) return null;
+        const own = only([`r_${container.id}`]);
+        const reply = [...container.querySelectorAll('message-content[id^="message-content-id-r_"]')]
+          .map((e) => e.id.slice("message-content-id-".length));
+        return own && reply.every((id) => id === own) ? own : null;
+      }
+      const TURNS = 'section[data-test-id="user-query"], section[data-test-id="model-response"]';
+      const replyId = (section) => only([...section.querySelectorAll("[data-model-response-turn-id]")]
+        .map((e) => e.getAttribute("data-model-response-turn-id")));
+      if (role === "assistant") return replyId(element);
+      // The prompt takes the ID of the reply directly after it, never a later one.
+      const sections = [...(element.closest("article") || element.ownerDocument).querySelectorAll(TURNS)];
+      const next = sections[sections.indexOf(element) + 1];
+      return next && next.matches('section[data-test-id="model-response"]') ? replyId(next) : null;
+    },
+    globalStreamingSelector: '.send-button.stop, button[aria-label="Stop response"], model-response .markdown[aria-busy="true"], section[data-test-id="model-response"][data-turn-status]:not([data-turn-status="settled"])',
+    finalSelectors: { assistant: '.markdown-main-panel[aria-busy="false"], section[data-turn-status="settled"]' },
     defaultFinality: { user: "final", assistant: "unknown" },
     authWallSelector: 'a[href*="accounts.google.com/ServiceLogin"], [data-test-id="sign-in-button"]',
   },
