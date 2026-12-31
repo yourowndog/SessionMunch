@@ -150,8 +150,9 @@ what the project is and is not designed to defend against.
 
 SessionMunch guarantees a zero-telemetry architecture:
 - **Zero analytics or telemetry:** No usage statistics, pings, diagnostics, or telemetry payloads are transmitted to any remote servers.
-- **Local-only by default:** In default configuration (local embeddings via nomic-embed-text/MiniLM and local or disabled summarization), 100% of memory operations, indexing, and search occur locally on the host machine. Zero tokens or vectors leave the system.
-- **Explicit remote operations:** The only outbound connections ever initiated are explicitly operator-configured remote model providers: remote embedding providers (`embedding_provider = "openai" | "voyage" | "google" | "openai-compat"`), remote summarization providers (`summarizer_provider`), or remote LLM rerankers (`SESSIONMUNCH_RERANKER=llm`). When configured, requests transmit exclusively to the configured base URL/provider endpoint. No secondary telemetry or unencrypted transmission is performed.
+- **Local-only by default:** In default configuration (local embeddings via nomic-embed-text/MiniLM and local or disabled summarization), all memory operations, indexing, and search occur on the host machine. No stored text, query, or vector leaves the system.
+- **One default download:** The first start fetches the local embedding model (about 522 MB, checksum-verified) from `huggingface.co`, sending no memory content. Set `embedding_provider = "none"` before the first start to prevent it.
+- **Explicit remote operations:** Every other outbound connection goes to a model provider the operator configured: remote embedding providers (`embedding_provider = "openai" | "voyage" | "google" | "openai-compat"`), remote summarization providers (`summarizer_provider`), or remote LLM rerankers (`SESSIONMUNCH_RERANKER=llm`). When configured, requests transmit exclusively to the configured base URL/provider endpoint. No secondary telemetry or unencrypted transmission is performed.
 
 ## Supported versions
 

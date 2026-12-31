@@ -37,13 +37,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::{AgentChoice, SetupAgentArgs};
-use crate::commands::install_mcp;
 use crate::commands::render_shared::{
     ANTIGRAVITY_LIFECYCLE_EVENTS, ANTIGRAVITY_TOOL_EVENTS, CODEX_PROFILE, COMMAND_CODE_PROFILE,
     CURSOR_PROFILE, GEMINI_PROFILE, KIMI_CODE_EVENTS, KIRO_CLI_V2_EVENTS, KIRO_CLI_V3_EVENTS,
     build_claude_code_payload, build_devin_payload, build_grok_payload, build_pool_settings_yaml,
     hook_script_for_current_platform,
 };
+use crate::commands::{install_hooks, install_mcp};
 use crate::config::{Config, DEFAULT_SERVER_URL};
 use crate::host_env::HostEnv;
 
@@ -92,7 +92,8 @@ pub fn run(config: &Config, host: &HostEnv, args: SetupAgentArgs) -> Result<()> 
         "[sessionmunch] setup-agent emits shell/PowerShell hook bundles for {agent_sub}; these remote/compatibility bundles do not enforce capture-policy capability v1. Install local native hooks instead when policy enforcement is required."
     );
 
-    let source = resolve_source(args.source.as_deref(), agent_sub)?;
+    let source =
+        install_hooks::locate_hook_scripts(args.source.as_deref(), agent_sub, &config.data_dir)?;
     let dest_dir = args.to.join(agent_sub);
 
     fs::create_dir_all(&dest_dir)
@@ -549,99 +550,9 @@ fn copy_support_hook_scripts(source_dir: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn resolve_source(explicit: Option<&Path>, sub: &str) -> Result<PathBuf> {
-    let candidates = source_candidates(explicit, sub, std::env::current_exe().ok());
-    for path in &candidates {
-        if path.is_dir() {
-            return Ok(path.clone());
-        }
-    }
-    bail!(
-        "could not locate hook source bundle for {sub}. \
-         Tried: {candidates:?}. Pass --source <dir> to override."
-    );
-}
-
-/// Ordered directories to probe for the `<sub>` hook bundle.
-///
-/// `exe` is the running binary's path (`std::env::current_exe()`), threaded
-/// in so the derivation is unit-testable. An `explicit` `--source` is trusted
-/// verbatim; otherwise we try the packaged install locations plus two
-/// binary-relative spots:
-///   * `<exe_dir>/hooks/<sub>` — the **release tarball** ships `hooks/` right
-///     beside the binary (macOS/Windows/Linux archives), and
-///   * `<exe_dir>/../../hooks/<sub>` — `cargo run` from the repo, where the
-///     binary lives under `target/<profile>/`.
-///
-/// Without the binary-sibling entry the flat tarball layout was unreachable:
-/// from `/private/tmp/<dir>/sessionmunch` the `parent×3` dev fallback derived a
-/// bogus `/private/hooks/<sub>` and discovery failed (issue #107).
-fn source_candidates(explicit: Option<&Path>, sub: &str, exe: Option<PathBuf>) -> Vec<PathBuf> {
-    if let Some(p) = explicit {
-        return vec![p.join(sub)];
-    }
-    let mut v = vec![
-        // Docker image lays them out under /usr/local/share/.
-        PathBuf::from(format!("/usr/local/share/sessionmunch/hooks/{sub}")),
-        // Native Linux packages install hook sources under /usr/share.
-        PathBuf::from(format!("/usr/share/sessionmunch/hooks/{sub}")),
-    ];
-    if let Some(exe) = exe {
-        // Release tarball: `hooks/` sits in the same dir as the binary.
-        if let Some(dir) = exe.parent() {
-            v.push(dir.join("hooks").join(sub));
-        }
-        // Repo-local fallback for `cargo run setup-agent` during dev:
-        // target/<profile>/<bin> → repo root.
-        if let Some(root) = exe.parent().and_then(Path::parent).and_then(Path::parent) {
-            v.push(root.join("hooks").join(sub));
-        }
-    }
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn source_candidates_include_binary_sibling_for_flat_tarball() {
-        // Flat release tarball: the binary and its `hooks/` bundle are
-        // extracted side by side. On macOS the path resolves under
-        // /private/..., which the old `parent×3` dev fallback turned into a
-        // bogus `/private/hooks/...` (issue #107).
-        let exe = PathBuf::from("/private/tmp/sessionmunch-macos-aarch64/sessionmunch");
-        let candidates = source_candidates(None, "claude-code", Some(exe));
-
-        assert!(
-            candidates.contains(&PathBuf::from(
-                "/private/tmp/sessionmunch-macos-aarch64/hooks/claude-code"
-            )),
-            "binary-sibling hooks/ dir must be probed; got {candidates:?}"
-        );
-        // Packaged install locations still take precedence.
-        assert_eq!(
-            candidates[0],
-            PathBuf::from("/usr/local/share/sessionmunch/hooks/claude-code")
-        );
-    }
-
-    #[test]
-    fn source_candidates_preserve_cargo_run_repo_root() {
-        // `cargo run`: target/<profile>/<bin> → repo root holds `hooks/`.
-        let exe = PathBuf::from("/home/dev/sessionmunch/target/debug/sessionmunch");
-        let candidates = source_candidates(None, "claude-code", Some(exe));
-        assert!(
-            candidates.contains(&PathBuf::from("/home/dev/sessionmunch/hooks/claude-code")),
-            "repo-root hooks/ dir must still be probed; got {candidates:?}"
-        );
-    }
-
-    #[test]
-    fn source_candidates_honour_explicit_override() {
-        let candidates = source_candidates(Some(Path::new("/custom/src")), "codex", None);
-        assert_eq!(candidates, vec![PathBuf::from("/custom/src/codex")]);
-    }
 
     #[test]
     fn pi_setup_prints_extension_hint_without_copying() {

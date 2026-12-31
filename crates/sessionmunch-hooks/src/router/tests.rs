@@ -4838,6 +4838,100 @@ async fn lifecycle_only_session_ends_without_page_handoff_or_consolidation() {
 }
 
 #[tokio::test]
+async fn a_session_without_a_task_leaves_the_waiting_handoff_alone() {
+    let tmp = TempDir::new().unwrap();
+    let state = make_state(&tmp).await;
+    let fire = |sid: &str, event: &str, prompt: &str| {
+        HookEnvelope::from_query_and_body(
+            HookQuery {
+                event: event.into(),
+                agent: Some("claude-code".into()),
+                ..Default::default()
+            },
+            serde_json::json!({
+                "session_id": sid,
+                "prompt": prompt,
+                "tool_name": "Bash",
+                "tool_response": "ok"
+            }),
+        )
+    };
+    let real = "14141414-1414-1414-1414-141414141414";
+    let idle = "15151515-1515-1515-1515-151515151515";
+    let next = "16161616-1616-1616-1616-161616161616";
+    let summary = async || {
+        state
+            .reader
+            .latest_open_handoff(
+                state.workspace_id,
+                state.project_id,
+                None,
+                sessionmunch_core::OwnerFilter::Any,
+            )
+            .await
+            .unwrap()
+            .expect("a handoff is waiting")
+            .content
+            .summary
+    };
+
+    for (sid, event, prompt) in [
+        (real, "user-prompt-submit", "Fix the flaky cache timeout"),
+        (real, "session-end", ""),
+        (idle, "user-prompt-submit", "thanks"),
+        (idle, "post-tool-use", ""),
+        (idle, "session-end", ""),
+    ] {
+        process(&state, fire(sid, event, prompt), None, Vec::new())
+            .await
+            .unwrap();
+    }
+    assert!(summary().await.contains("Fix the flaky cache timeout"));
+
+    for (event, prompt) in [
+        ("user-prompt-submit", "Now add a test"),
+        ("session-end", ""),
+    ] {
+        process(&state, fire(next, event, prompt), None, Vec::new())
+            .await
+            .unwrap();
+    }
+    assert!(summary().await.contains("Now add a test"));
+}
+
+#[tokio::test]
+async fn long_private_key_in_tool_output_never_reaches_the_store() {
+    let tmp = TempDir::new().unwrap();
+    let state = make_state(&tmp).await;
+    let sid = "17171717-1717-1717-1717-171717171717";
+    let kind = "RSA PRIVATE KEY";
+    let key = format!(
+        "-----BEGIN {kind}-----\n{}\n-----END {kind}-----",
+        "RkFLRQ".repeat(800)
+    );
+    let env = HookEnvelope::from_query_and_body(
+        HookQuery {
+            event: "post-tool-use".into(),
+            agent: Some("claude-code".into()),
+            ..Default::default()
+        },
+        serde_json::json!({
+            "session_id": sid,
+            "tool_name": "Bash",
+            "tool_response": {"stdout": key}
+        }),
+    );
+    process(&state, env, None, Vec::new()).await.unwrap();
+    let stored = state
+        .reader
+        .observations_for_session(sid.parse().unwrap())
+        .await
+        .unwrap();
+    assert!(stored[0].body.contains("[REDACTED:private_key]"));
+    assert!(!stored[0].body.contains("RkFLRQ"));
+}
+
+#[tokio::test]
 async fn tool_bearing_session_without_prompt_still_writes_page_and_handoff() {
     let tmp = TempDir::new().unwrap();
     let state = make_state(&tmp).await;

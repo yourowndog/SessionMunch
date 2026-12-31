@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed `install-hooks` failing with "could not locate hooks directory" after `install.sh` or any other install that copied only the binary. The hook scripts are now compiled into it. (#62)
+- Fixed redaction running after excerpts were shortened, which stored long private keys and the start of some passwords in the clear. (#62)
+- Redacted passwords in quoted key/value pairs, `PASSWORD=` assignments and `curl`/`mysql` flags, plus npm, PyPI, GitLab, Docker, Hugging Face and SendGrid tokens. Redaction now keeps the key name. (#62)
+- Stopped a session that was never given a task from replacing a handoff that was already waiting. (#62)
+- Corrected the privacy docs: the first start downloads the local embedding model from Hugging Face unless `embedding_provider = "none"`. (#62)
 - Fixed redundant event queuing and artifact uploads when replaying an unchanged file snapshot after a successful import. (#60)
 
 ## [0.2.1] - 2026-12-27

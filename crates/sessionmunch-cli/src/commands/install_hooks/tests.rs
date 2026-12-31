@@ -2248,13 +2248,6 @@ fn a_configured_data_dir_is_where_the_bundle_is_probed_and_staged() {
         !tmp.path().join("sessionmunch").exists(),
         "nothing may be written under a platform-default path"
     );
-
-    // …and the probe looks in the same place, so the two halves agree.
-    let candidates = hook_source_candidates("claude-code", None, None, Some(data_dir.clone()));
-    assert!(
-        candidates.contains(&data_dir.join("hooks").join("claude-code")),
-        "the configured data dir must be probed; got {candidates:?}"
-    );
 }
 
 /// The default install must be byte-identical to the old behaviour:
@@ -2342,8 +2335,6 @@ fn hook_source_candidates_include_native_package_dir() {
         "claude-code",
         Some(PathBuf::from("/repo")),
         Some(PathBuf::from("/opt/sessionmunch")),
-        // The resolved data dir, not the platform data-local root (#554).
-        Some(PathBuf::from("/home/alice/.local/share/sessionmunch")),
     );
 
     assert_eq!(candidates[0], PathBuf::from("/repo/hooks/claude-code"));
@@ -2359,10 +2350,7 @@ fn hook_source_candidates_include_native_package_dir() {
         candidates[3],
         PathBuf::from("/usr/share/sessionmunch/hooks/claude-code")
     );
-    assert_eq!(
-        candidates[4],
-        PathBuf::from("/home/alice/.local/share/sessionmunch/hooks/claude-code")
-    );
+    assert_eq!(candidates.len(), 4);
 }
 
 /// #546: `~/.local/bin/sessionmunch -> <repo>/target/release/sessionmunch` is
@@ -2387,7 +2375,6 @@ fn hooks_are_found_through_a_symlinked_binary() {
         "claude-code",
         repo_root_from_exe(&resolved),
         resolved.parent().map(Path::to_path_buf),
-        None,
     );
 
     assert_eq!(
@@ -2415,7 +2402,6 @@ fn hook_source_candidates_include_binary_sibling_for_flat_tarball() {
         "claude-code",
         None,
         Some(PathBuf::from("/private/tmp/sessionmunch-macos-aarch64")),
-        None,
     );
     assert!(
         candidates.contains(&PathBuf::from(

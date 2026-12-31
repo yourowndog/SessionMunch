@@ -2259,9 +2259,10 @@ async fn configure_embedder(
             tokio::spawn(async move {
                 tracing::info!(
                     dir = %models_dir.display(),
-                    "fetching the default local embedding model in the \
-                     background (~522 MB, one time); hybrid search enables \
-                     on the next start"
+                    "downloading the local embedding model from huggingface.co \
+                     in the background (~522 MB, one time); hybrid search \
+                     enables on the next start. Set embedding_provider = \
+                     \"none\" to opt out"
                 );
                 if let Err(e) = sessionmunch_llm::fetch_model(&models_dir).await {
                     tracing::warn!(
