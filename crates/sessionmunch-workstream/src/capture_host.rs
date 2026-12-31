@@ -273,7 +273,7 @@ fn uuid(value: &str) -> Option<String> {
     Uuid::parse_str(value).ok().map(|u| u.to_string())
 }
 
-fn conversation_id_for_provider(provider: &str, value: &str) -> Option<String> {
+pub(crate) fn conversation_id_for_provider(provider: &str, value: &str) -> Option<String> {
     if provider == "gemini" {
         if value.is_empty()
             || value.len() > 128
@@ -289,6 +289,18 @@ fn conversation_id_for_provider(provider: &str, value: &str) -> Option<String> {
         return uuid(value);
     }
     None
+}
+
+/// Native message identity: a UUID, or for Gemini the server's exchange ID
+/// (`r_` and 16 lowercase hex digits). A Gemini prompt and its reply share the
+/// exchange ID, so it identifies a message only together with the role.
+pub(crate) fn message_id_for_provider(provider: &str, value: &str) -> Option<String> {
+    if provider != "gemini" {
+        return uuid(value);
+    }
+    let hex = value.strip_prefix("r_")?;
+    (hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .then(|| value.to_owned())
 }
 
 fn provider_ok(p: &str) -> bool {
@@ -474,11 +486,6 @@ pub fn enroll_with_provisional(
 ) -> Result<()> {
     if !provider_ok(provider) {
         bail!("provider must be chatgpt, claude, or gemini");
-    }
-    if provider == "gemini" && !provisional {
-        bail!(
-            "gemini enrollment requires provisional opt-in (canonical import is chatgpt/claude-only)"
-        );
     }
     let id = conversation_id_for_provider(provider, conversation_id)
         .context("invalid conversation id for provider")?;
@@ -666,9 +673,6 @@ impl CaptureHost {
     }
 
     fn canonical(&mut self, seq: u64, r: &RawObservedTurn) -> Outbound {
-        if r.provider == "gemini" {
-            return Self::nack(seq, "provisional_only");
-        }
         if !provider_ok(&r.provider) {
             return Self::nack(seq, "invalid");
         }
@@ -685,7 +689,11 @@ impl CaptureHost {
         if !self.is_enrolled(&r.provider, &conversation) {
             return Self::nack(seq, "not_enrolled");
         }
-        let Some(message_id) = r.message_id.as_deref().and_then(uuid) else {
+        let Some(message_id) = r
+            .message_id
+            .as_deref()
+            .and_then(|id| message_id_for_provider(&r.provider, id))
+        else {
             return Self::nack(seq, "identity_required");
         };
         let Some(role) = role(&r.role) else {
@@ -1488,21 +1496,67 @@ mod tests {
         assert!(conversation_id_for_provider("unknown", CONV).is_none());
     }
     #[test]
-    fn gemini_is_provisional_only_end_to_end() {
+    fn gemini_turns_need_an_exchange_id_and_both_roles_are_kept() {
         let root = std::env::temp_dir().join(format!("sm-gemini-{}", Uuid::new_v4()));
-        assert!(enroll_with_provisional(&root, "gemini", "AbC_123", false).is_err());
-        enroll_with_provisional(&root, "gemini", "AbC_123", true).unwrap();
+        enroll(&root, "gemini", "AbC_123").unwrap();
         let mut h = CaptureHost::open(&root, Sanitizer::default(), 1 << 20).unwrap();
-        let _ = h.handle_frame(
-            json!({"type":"hello","protocol":CAPTURE_PROTOCOL})
-                .to_string()
-                .as_bytes(),
+        let mut send = |value: serde_json::Value| h.handle_frame(value.to_string().as_bytes());
+        let _ = send(json!({"type":"hello","protocol":CAPTURE_PROTOCOL}));
+        let check = |seq: u64, id: &str| json!({"type":"check_enrollment","seq":seq,"provider":"gemini","conversation_id":id});
+        assert_eq!(
+            send(check(1, "AbC_123")),
+            Outbound::Enrollment {
+                seq: 1,
+                enrolled: true,
+                provisional: false
+            }
         );
-        assert_eq!(h.handle_frame(json!({"type":"check_enrollment","seq":1,"provider":"gemini","conversation_id":"AbC_123"}).to_string().as_bytes()), Outbound::Enrollment{seq:1,enrolled:true,provisional:true});
-        assert_eq!(h.handle_frame(json!({"type":"check_enrollment","seq":2,"provider":"gemini","conversation_id":"abc_123"}).to_string().as_bytes()), Outbound::Enrollment{seq:2,enrolled:false,provisional:false});
-        let canon = h.handle_frame(json!({"type":"turn","seq":3,"record":{"provider":"gemini","conversation_id":"AbC_123","message_id":CONV,"role":"assistant","text":"hi","is_final":true}}).to_string().as_bytes());
-        assert!(matches!(canon, Outbound::Nack { .. }), "{canon:?}");
-        assert!(!root.join("canonical/observed-gemini.ndjson").exists());
+        assert_eq!(
+            send(check(2, "abc_123")),
+            Outbound::Enrollment {
+                seq: 2,
+                enrolled: false,
+                provisional: false
+            }
+        );
+        let turn = |seq: u64, id: &str, role: &str| {
+            json!({"type":"turn","seq":seq,"record":{"provider":"gemini","conversation_id":"AbC_123",
+                "message_id":id,"role":role,"text":format!("{role} text"),"final":true}})
+        };
+        for (seq, id) in [
+            (3, CONV),
+            (4, "r_00"),
+            (5, "r_00000000000000AA"),
+            (6, "0123456789abcdef"),
+        ] {
+            assert_eq!(
+                send(turn(seq, id, "user")),
+                CaptureHost::nack(seq, "identity_required"),
+                "{id}"
+            );
+        }
+        for (seq, role) in [(7, "user"), (8, "assistant")] {
+            assert_eq!(
+                send(turn(seq, "r_0123456789abcdef", role)),
+                Outbound::Ack {
+                    seq,
+                    lane: "canonical".into()
+                }
+            );
+        }
+        let lane = root.join("canonical/observed-gemini.ndjson");
+        let live = crate::read_observed_visible_turns(
+            &lane,
+            crate::HostedChatProvider::Gemini,
+            "acct",
+            &Sanitizer::default(),
+        )
+        .unwrap();
+        assert!(live.losses.is_empty() && live.notes.is_empty(), "{live:?}");
+        assert_eq!(live.chats.len(), 1);
+        let events = &live.chats[0].transcript.events;
+        assert_eq!(events.len(), 2);
+        assert_ne!(events[0].source_record_id, events[1].source_record_id);
         let _ = std::fs::remove_dir_all(root);
     }
 }

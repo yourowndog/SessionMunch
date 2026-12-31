@@ -537,6 +537,38 @@ fn hosted_chat_exports_are_searchable_and_account_scoped() {
     assert_eq!(first["events_delivered"], 2, "{first}");
     let replay = run_json(&mut import_gemini(&second_data, "hosted"));
     assert_eq!(replay["events_already_known"], 2, "{replay}");
+    // The same exchange captured live is skipped only when its file is named.
+    let live = tmp.path().join("observed-gemini.ndjson");
+    let line = |role: &str, text: &str| {
+        serde_json::json!({"schema":"sessionmunch.observed-visible-turn.v1","provider":"gemini",
+            "conversation_id":"0123456789abcdef","message_id":"r_00000000000000aa","role":role,
+            "final":true,"text":text,"observed_at":"2026-12-01T10:00:20Z"})
+    };
+    std::fs::write(
+        &live,
+        format!(
+            "{}\n{}\n",
+            line("user", "geminihostedcanary"),
+            line("assistant", "reply")
+        ),
+    )
+    .unwrap();
+    let skipped = run_json(
+        import_gemini(&second_data, "hosted")
+            .arg("--dry-run")
+            .arg("--skip-observed")
+            .arg(&live),
+    );
+    assert_eq!(skipped["harnesses"][0]["events_queued"], 0, "{skipped}");
+    // A damaged live file stops the import instead of storing duplicates.
+    std::fs::write(&live, "{").unwrap();
+    let damaged = import_gemini(&second_data, "hosted")
+        .arg("--dry-run")
+        .arg("--skip-observed")
+        .arg(&live)
+        .output()
+        .unwrap();
+    assert!(!damaged.status.success());
     // Private history never follows the chat identity into another scope.
     let moved = import_gemini(&second_data, "elsewhere").output().unwrap();
     assert!(!moved.status.success());
@@ -1071,7 +1103,7 @@ fn observed_visible_turns_converge_with_export_and_replay() {
     let first = import(&node_data, "observed", &live);
     assert_eq!(first["events_delivered"], 3, "{first}");
     let notes = first["harnesses"][0]["losses"].to_string();
-    for expected in ["1 non-final", "1 turns without a native message UUID"] {
+    for expected in ["1 non-final", "1 turns without a native message ID"] {
         assert!(notes.contains(expected), "{expected}: {first}");
     }
     let excluded = &first["harnesses"][0]["cutoff_excluded"];

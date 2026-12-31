@@ -4,10 +4,11 @@
   "version": "0.1.0",
   "description": "MUNCH-022 prototype. Observes visible turns on enrolled chats and hands them to the local SessionMunch capture host. No network access of its own.",
   "permissions": ["nativeMessaging"],
+  "action": {},
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [
     {
-      "matches": ["https://claude.ai/chat/*", "https://chatgpt.com/c/*", "https://gemini.google.com/app/*", "https://gemini.google.com/u/*/app/*"],
+      "matches": ["https://claude.ai/chat/*", "https://chatgpt.com/c/*", "https://gemini.google.com/*"],
       "js": ["collector.js", "profiles.js", "content.js"],
       "run_at": "document_idle"
     }

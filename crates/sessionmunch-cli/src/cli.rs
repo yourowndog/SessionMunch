@@ -333,7 +333,7 @@ pub struct CaptureHostEnrollArgs {
     /// Native conversation ID from the page URL (UUID for ChatGPT/Claude; case-sensitive ID for Gemini).
     #[arg(long)]
     pub conversation: String,
-    /// Explicitly allow quarantined provisional capture for this conversation (required for Gemini: canonical import is ChatGPT/Claude-only).
+    /// Explicitly allow quarantined provisional capture for this conversation (turns without a native message ID, and history already on the page).
     #[arg(long, default_value_t = false)]
     pub provisional: bool,
 }
@@ -386,6 +386,10 @@ pub struct ImportChatsArgs {
     /// message in the selected files.
     #[arg(long)]
     pub since: Option<String>,
+    /// Live-captured Gemini NDJSON file(s) already imported for this account.
+    /// Exchanges found there are skipped in a Gemini Takeout export.
+    #[arg(long, value_name = "NDJSON", num_args = 1)]
+    pub skip_observed: Vec<PathBuf>,
     /// Count selected visible conversations without sending or writing import state.
     #[arg(long)]
     pub dry_run: bool,

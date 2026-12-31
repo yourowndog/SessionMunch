@@ -40,6 +40,7 @@ pub use capture_host::{
     ProvisionalRecord, ReconcileCounts, enroll, enroll_with_provisional, enrollment_path,
     read_frame, read_provisional, reconcile, write_frame,
 };
+pub use gemini_takeout::drop_live_captured;
 pub use harness::{
     LaunchMode, LaunchPlan, ManagedHarness, allows_native_session_adoption, apply_yolo,
     build_launch_plan, has_native_session_selector, kiro_explicit_session_id,
