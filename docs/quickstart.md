@@ -36,6 +36,8 @@ sessionmunch serve --transport http --bind 127.0.0.1:49374
 
 For Docker, build the image locally. The Arch packaging templates require release-specific checksums.
 
+The first start downloads a local embedding model (about 522 MB) in the background, and search by meaning turns on at the next start. Keyword search works right away. To skip the download, set `embedding_provider = "none"` in `config.toml` before running `serve`.
+
 By default, SessionMunch binds strictly to `127.0.0.1:49374`, keeping the normal single-user setup on loopback.
 
 ---

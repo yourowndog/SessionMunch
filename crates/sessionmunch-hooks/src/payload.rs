@@ -1,9 +1,7 @@
 //! Wire envelope received on `POST /hook`.
 
 use serde::{Deserialize, Serialize};
-use sessionmunch_core::{
-    AgentKind, OBSERVATION_BODY_MAX_BYTES, ObservationKind, truncate_utf8_bytes,
-};
+use sessionmunch_core::{AgentKind, OBSERVATION_BODY_MAX_BYTES, ObservationKind, Sanitizer};
 
 use crate::capture_policy::{
     ToolFamily, ToolObservationMetadata, tool_observation_metadata, tool_observation_outcome,
@@ -442,7 +440,7 @@ impl HookEnvelope {
     /// from common shapes used by Claude Code, Codex, and OpenCode hook
     /// payloads.
     #[must_use]
-    pub fn from_query_and_body(query: HookQuery, raw: serde_json::Value) -> Self {
+    pub fn from_request(query: HookQuery, raw: serde_json::Value, sanitizer: &Sanitizer) -> Self {
         let event = HookEvent::parse(&query.event);
         let agent = agent_from_payload(&raw)
             .unwrap_or_else(|| query.agent.as_deref().map_or(AgentKind::Other, parse_agent));
@@ -568,6 +566,9 @@ impl HookEnvelope {
                     .and_then(|_| extension_body_excerpt(&raw))
             })
         };
+        // Redact before shortening: a cut secret no longer matches its pattern.
+        let title_hint = title_hint.map(|title| truncate_for_title(&sanitizer.scrub_lead(&title)));
+        let body_excerpt = body_excerpt.map(|body| sanitizer.excerpt(&body, body_max_bytes(event)));
         let ingest_key = query.ingest_key.filter(|k| valid_ingest_key(k));
         let machine = query
             .machine
@@ -643,7 +644,7 @@ fn legacy_tool_body(event: HookEvent, agent: AgentKind, raw: &serde_json::Value)
         &["tool_response", "tool_output", "output", "result"],
     )
     .or_else(|| extract_content(payload, &["error"]))?;
-    Some(truncate_excerpt(&format!("tool: {tool}\n---\n{result}")))
+    Some(format!("tool: {tool}\n---\n{result}"))
 }
 
 const fn closed_tool_agent(agent: AgentKind) -> bool {
@@ -723,7 +724,7 @@ fn safe_tool_body(
             .unwrap_or_else(|| "(no output captured)".into());
             summary.push_str("\n---\n");
             summary.push_str(&result);
-            Some(truncate_excerpt(&summary))
+            Some(summary)
         }
         _ => None,
     }
@@ -767,27 +768,6 @@ fn extract_string_path(value: &serde_json::Value, paths: &[&[&str]]) -> Option<S
             && !s.is_empty()
         {
             return Some(s.to_string());
-        }
-    }
-    None
-}
-
-fn extract_scalar_string(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        for candidate in extraction_candidates(value) {
-            if let Some(value) = candidate.get(*key) {
-                if let Some(s) = value.as_str()
-                    && !s.is_empty()
-                {
-                    return Some(s.to_string());
-                }
-                if let Some(n) = value.as_i64() {
-                    return Some(n.to_string());
-                }
-                if let Some(n) = value.as_u64() {
-                    return Some(n.to_string());
-                }
-            }
         }
     }
     None
@@ -855,14 +835,7 @@ fn best_title_hint(event: HookEvent, raw: &serde_json::Value) -> Option<String> 
             // Kimi Code sends `prompt` as content blocks
             // (`[{"type":"text","text":...}]`); `extract_content` flattens
             // them and returns identical values for plain-string agents.
-            extract_content(raw, &["prompt", "message", "text"]).map(|s| truncate_for_title(&s))
-        }
-        HookEvent::PreToolUse | HookEvent::PostToolUse => {
-            extract_string(raw, &["tool", "tool_name", "name"])
-                .or_else(|| extract_string_path(raw, &[&["toolCall", "name"]]))
-                .or_else(|| {
-                    extract_scalar_string(raw, &["stepIdx"]).map(|step| format!("step {step}"))
-                })
+            extract_content(raw, &["prompt", "message", "text"])
         }
         HookEvent::Notification => extract_string(raw, &["message", "text"]),
         HookEvent::PostCompaction => extract_string(raw, &["summary"]),
@@ -872,7 +845,6 @@ fn best_title_hint(event: HookEvent, raw: &serde_json::Value) -> Option<String> 
 
 fn extension_title_hint(raw: &serde_json::Value, source_event: &str) -> String {
     extract_string(raw, &["title", "summary", "subject", "name"])
-        .map(|s| truncate_for_title(&s))
         .unwrap_or_else(|| source_event.to_string())
 }
 
@@ -888,7 +860,6 @@ fn extension_body_excerpt(raw: &serde_json::Value) -> Option<String> {
             "details",
         ],
     )
-    .map(|s| truncate_excerpt(&s))
 }
 
 /// Extract human-readable text content for an observation body, accepting the
@@ -942,27 +913,13 @@ fn value_to_text(value: &serde_json::Value) -> Option<String> {
 }
 
 fn best_body_excerpt(event: HookEvent, raw: &serde_json::Value) -> Option<String> {
-    match event {
-        HookEvent::UserPrompt => extract_content(raw, &["prompt", "message", "text"])
-            .map(|body| truncate_utf8_bytes(&body, USER_PROMPT_EXCERPT_MAX_BYTES)),
-        HookEvent::PostToolUse => {
-            let tool = extract_string(raw, &["tool", "tool_name", "name"])
-                .or_else(|| extract_string_path(raw, &[&["toolCall", "name"]]))
-                .or_else(|| {
-                    extract_scalar_string(raw, &["stepIdx"]).map(|step| format!("step {step}"))
-                })?;
-            let result =
-                extract_content(raw, &["tool_response", "tool_output", "output", "result"])
-                    .or_else(|| extract_content(raw, &["error"]))
-                    .unwrap_or_else(|| "(no output captured)".into());
-            Some(format!("tool: {tool}\n---\n{}", truncate_excerpt(&result)))
-        }
-        HookEvent::Notification => extract_content(raw, &["message", "text"])
-            .map(|body| truncate_utf8_bytes(&body, NOTIFICATION_EXCERPT_MAX_BYTES)),
-        HookEvent::PostCompaction => extract_content(raw, &["summary"])
-            .map(|body| truncate_utf8_bytes(&body, POST_COMPACTION_EXCERPT_MAX_BYTES)),
-        _ => None,
-    }
+    let (keys, _) = core_body_cap(event)?;
+    extract_content(raw, keys)
+}
+
+/// Durable size limit for an event's body excerpt.
+fn body_max_bytes(event: HookEvent) -> usize {
+    core_body_cap(event).map_or(TOOL_EXCERPT_MAX_BYTES, |(_, max_bytes)| max_bytes)
 }
 
 pub(crate) fn truncate_for_title(s: &str) -> String {
@@ -977,12 +934,9 @@ pub(crate) fn truncate_for_title(s: &str) -> String {
     }
 }
 
-fn truncate_excerpt(s: &str) -> String {
-    truncate_utf8_bytes(s, TOOL_EXCERPT_MAX_BYTES)
-}
-
 /// Cap core lifecycle body fields before the native hook writes its local
-/// spool entry. The server independently reapplies the same per-event limits
+/// spool entry, redacting first so a cut cannot hide half a secret from the
+/// server's patterns. The server independently reapplies the same per-event limits
 /// while constructing [`HookEnvelope`], and the typed persistence boundary has
 /// a universal backstop.
 pub fn cap_lifecycle_body_for_client(raw: &mut serde_json::Value, event: HookEvent) -> bool {
@@ -1039,7 +993,9 @@ fn cap_object_fields(value: &mut serde_json::Value, keys: &[&str], max_bytes: us
             continue;
         };
         if text.len() > max_bytes {
-            *field = serde_json::Value::String(truncate_utf8_bytes(&text, max_bytes));
+            // Compiled only here: most hook calls never reach a cap.
+            let excerpt = Sanitizer::builtin().excerpt(&text, max_bytes);
+            *field = serde_json::Value::String(excerpt);
             changed = true;
         }
     }
@@ -1066,6 +1022,14 @@ fn normalize_token(value: &str, max_len: usize) -> Option<String> {
         Some(trimmed.to_string())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+impl HookEnvelope {
+    /// [`Self::from_request`] with the built-in redaction patterns.
+    pub(crate) fn from_query_and_body(query: HookQuery, raw: serde_json::Value) -> Self {
+        Self::from_request(query, raw, &Sanitizer::builtin())
     }
 }
 

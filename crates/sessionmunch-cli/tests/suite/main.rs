@@ -11,6 +11,7 @@ mod backfill_sections;
 #[allow(clippy::disallowed_methods)]
 mod branding;
 mod completions;
+mod first_run;
 // Test setup may read the real environment; invariant #1 governs runtime code.
 #[allow(clippy::disallowed_methods)]
 mod history_import_e2e;

@@ -552,7 +552,9 @@ pub(super) async fn process_authorized(
         // baton lands in a bucket the operator's actorless transport cannot
         // read.
         let handoff_owner = owner_stamp_for_event(state, session_owner.as_ref()).await;
-        let handoff = (!managed).then(|| {
+        let yields = !has_task(&observations)
+            && baton_waiting(state, ws, proj, session_id, &env.cwd, &handoff_owner).await?;
+        let handoff = (!managed && !yields).then(|| {
             build_auto_handoff(
                 ws,
                 proj,
@@ -725,6 +727,44 @@ pub(super) fn is_ephemeral_session(observations: &[sessionmunch_core::Observatio
                 | ObservationKind::PostToolUse
         )
     })
+}
+
+/// Whether the user ever asked this session for something.
+fn has_task(observations: &[sessionmunch_core::Observation]) -> bool {
+    observations.iter().any(|obs| {
+        let text = if obs.body.is_empty() {
+            &obs.title
+        } else {
+            &obs.body
+        };
+        obs.kind == ObservationKind::UserPrompt && !is_acknowledgment(text)
+    })
+}
+
+/// Whether another session already left a baton where this one would leave its
+/// own.
+///
+/// The newest automatic handoff retires the older ones, so a session without a
+/// task must not write over a waiting one: that would swap real context for
+/// "3 observations recorded". A resumed session may still refresh its own.
+async fn baton_waiting(
+    state: &HookState,
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    session_id: SessionId,
+    cwd: &Option<String>,
+    owner: &Option<String>,
+) -> anyhow::Result<bool> {
+    use sessionmunch_core::OwnerFilter;
+
+    let owner_filter = owner
+        .clone()
+        .map_or(OwnerFilter::Unattributed, OwnerFilter::User);
+    let waiting = state
+        .reader
+        .latest_open_handoff(workspace_id, project_id, cwd.clone(), owner_filter)
+        .await?;
+    Ok(waiting.is_some_and(|handoff| handoff.origin.from_session_id != Some(session_id)))
 }
 
 pub(super) fn build_auto_handoff(

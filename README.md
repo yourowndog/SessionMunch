@@ -142,7 +142,7 @@ See [`docs/support-matrix.md`](docs/support-matrix.md) for full harness coverage
 SessionMunch separates **remembering** from **generating**:
 
 - **Zero-LLM mode:** Capture, Markdown storage, FTS5 search, passage indexing, handoffs, and MCP/HTTP work with no model configured.
-- **Local embeddings (default):** Runs `nomic-embed-text-v1.5` in-process with no API key; embedding backends are pluggable, or can be disabled for pure lexical/graph retrieval.
+- **Local embeddings (default):** Runs `nomic-embed-text-v1.5` in-process with no API key. The first start downloads the model (about 522 MB) from Hugging Face in the background. Backends are pluggable; `embedding_provider = "none"` skips the download and uses lexical and graph retrieval only.
 - **Opt-in summarization:** Point SessionMunch at any local OpenAI-compatible server (e.g., `llama.cpp`, Ollama) or hosted provider to distill long multi-segment sessions into structured summaries, per-segment breakdowns, and decision logs.
 
 See [`docs/models.md`](docs/models.md) and [`docs/configuration.md`](docs/configuration.md).
@@ -176,7 +176,7 @@ See [`docs/upgrade-backup.md`](docs/upgrade-backup.md) and [`docs/legacy-import.
 ## Privacy, Security, and Data Ownership
 
 - Binds strictly to `127.0.0.1:49374` by default; remote deployment is an explicit operator choice.
-- Zero telemetry or analytics.
+- Zero telemetry or analytics. The only default network request is the embedding model download described above.
 - Built-in secret sanitization for common API keys, tokens, private keys, credential-bearing URLs, and sensitive paths.
 - Assistant-output capture is separately opt-in.
 
