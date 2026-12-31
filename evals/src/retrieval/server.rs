@@ -2,7 +2,7 @@
 //! benchmark. The whole point of the harness is to measure the shipped
 //! stack, so nothing here reaches into crates directly: the server is
 //! the same binary a user runs, configured for deterministic zero-LLM
-//! operation (no consolidation LLM, no embedder, no reranker).
+//! operation (no consolidation LLM; embedder and reranker only when asked).
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -13,6 +13,9 @@ use anyhow::{Context, Result, bail};
 
 /// Fixed bearer for the eval server (ephemeral data dir, loopback bind).
 pub const EVAL_AUTH_TOKEN: &str = "sessionmunch-eval-token";
+
+/// Server stderr, inside the data dir so `--keep-data-dir` preserves it.
+const SERVER_LOG: &str = "eval-server.log";
 
 pub struct EvalServer {
     child: Child,
@@ -27,10 +30,19 @@ pub struct EvalServer {
 pub enum EvalEmbeddings {
     /// Deterministic zero-LLM mode: no embedder at all.
     None,
-    /// In-process local embeddings (all-MiniLM-L6-v2). The model files
+    /// In-process local embeddings (the shipped local model). The files
     /// must already sit in the given models root; the harness seeds the
     /// server's data dir from there so the server never fetches.
     Local,
+}
+
+/// Which provider-free reranker the eval server runs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum EvalReranker {
+    /// Fused order as shipped by default.
+    None,
+    /// `SESSIONMUNCH_RERANKER=jev`: the in-process term-coverage scorer.
+    Jev,
 }
 
 impl EvalServer {
@@ -39,6 +51,7 @@ impl EvalServer {
         server_bin: &PathBuf,
         keep_data_dir: bool,
         embeddings: EvalEmbeddings,
+        reranker: EvalReranker,
         models_root: Option<&std::path::Path>,
     ) -> Result<Self> {
         let tmp = tempfile::Builder::new()
@@ -58,8 +71,10 @@ impl EvalServer {
         if embeddings == EvalEmbeddings::Local {
             let src = models_root
                 .ok_or_else(|| anyhow::anyhow!("local embeddings need a models root"))?
-                .join("all-MiniLM-L6-v2");
-            let dest = data_dir_path.join("models/all-MiniLM-L6-v2");
+                .join(sessionmunch_llm::LOCAL_MODEL);
+            let dest = data_dir_path
+                .join("models")
+                .join(sessionmunch_llm::LOCAL_MODEL);
             std::fs::create_dir_all(&dest)?;
             for entry in std::fs::read_dir(&src).context("reading model dir")? {
                 let entry = entry?;
@@ -78,13 +93,16 @@ impl EvalServer {
         .arg(&data_dir_path)
         .env("SESSIONMUNCH_AUTH_TOKEN", EVAL_AUTH_TOKEN)
         .env("SESSIONMUNCH_CAPTURE_ASSISTANT", "true")
-        // No chat LLM and no reranker in either mode; the embedding env
-        // selects the one nondefault stream under test.
+        // No chat LLM in any mode; the embedding and reranker settings
+        // select what is under test.
         .env_remove("SESSIONMUNCH_LLM_PROVIDER")
         .env_remove("SESSIONMUNCH_RERANKER")
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("LLM_API_KEY");
+        if reranker == EvalReranker::Jev {
+            cmd.env("SESSIONMUNCH_RERANKER", "jev");
+        }
         match embeddings {
             EvalEmbeddings::None => {
                 // Explicit: with 2.0's default-on local embeddings, an
@@ -96,9 +114,13 @@ impl EvalServer {
                 cmd.env("SESSIONMUNCH_EMBEDDING_PROVIDER", "local");
             }
         }
+        // A file, not a pipe: nobody reads the pipe during a run, so a chatty
+        // server would fill it and hang the benchmark.
+        let log = std::fs::File::create(data_dir_path.join(SERVER_LOG))
+            .context("creating eval server log")?;
         let child = cmd
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(log)
             .spawn()
             .with_context(|| format!("spawning {} serve", server_bin.display()))?;
 
@@ -125,11 +147,8 @@ impl EvalServer {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(status) = self.child.try_wait()? {
-                let mut err = String::new();
-                if let Some(mut stderr) = self.child.stderr.take() {
-                    use std::io::Read as _;
-                    let _ = stderr.read_to_string(&mut err);
-                }
+                let err = std::fs::read_to_string(self.data_dir_path.join(SERVER_LOG))
+                    .unwrap_or_default();
                 bail!("eval server exited during startup ({status}): {err}");
             }
             if client

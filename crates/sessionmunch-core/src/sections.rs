@@ -505,10 +505,12 @@ fn split_long_text(
                 ordinal += 1;
             }
 
-            // Move past with overlap
-            let overlap_byte_pos = find_overlap_byte_pos(part, 48);
-            let next_start = if split_at > overlap_byte_pos {
-                split_at - overlap_byte_pos
+            // Resume where the last 48 tokens of this passage begin. That is a
+            // position, not a length: subtracting it from `split_at` can land
+            // inside a multi-byte character and repeats most of the passage.
+            let overlap_start = find_overlap_byte_pos(part, 48);
+            let next_start = if overlap_start > 0 {
+                overlap_start
             } else {
                 split_at
             };
@@ -540,6 +542,29 @@ mod tests {
                 "Passage {} failed invariant: &body[{}..{}] != text",
                 p.ordinal, p.start_byte, p.end_byte
             );
+        }
+    }
+
+    /// The overlap start was once subtracted from the split point, which
+    /// panicked inside multi-byte characters and repeated ~85% of each passage.
+    #[test]
+    fn long_text_splits_with_a_bounded_overlap_on_char_boundaries() {
+        for filler in ["word", "…", "é…", "日本語", "🦀x"] {
+            for pad in 0..3 {
+                let text = format!("{}{}", "a".repeat(pad), format!(" {filler}").repeat(700));
+                let passages = split_long_text(&text, 0, 0, 0);
+                assert!(passages.len() > 1, "{filler}: expected a split");
+                for pair in passages.windows(2) {
+                    assert!(pair[1].start_byte > pair[0].start_byte);
+                    assert!(pair[1].start_byte <= pair[0].end_byte);
+                    let shared = &text[pair[1].start_byte..pair[0].end_byte];
+                    assert!(shared.split_whitespace().count() <= 48, "{filler}: overlap");
+                }
+                for p in &passages {
+                    assert_eq!(&text[p.start_byte..p.end_byte], p.text);
+                }
+                assert_eq!(passages.last().unwrap().end_byte, text.len());
+            }
         }
     }
 

@@ -4,18 +4,22 @@
 //! haystack (the documented pattern for static MCP clients).
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::server::EVAL_AUTH_TOKEN;
 
 /// One retrieval hit after flattening pages + raw observations, in
 /// rank order (index 0 = best).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Retrieved {
     /// `sessions/<uuid>.md` page or raw observation → owning session
     /// uuid; other pages have no session provenance.
     pub session_uuid: Option<uuid::Uuid>,
+    /// Wiki path of a page hit; absent for raw observation hits.
+    pub path: Option<String>,
+    pub title: String,
+    pub snippet: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29,6 +33,10 @@ struct QueryResponse {
 #[derive(Debug, Deserialize)]
 struct PageHitLite {
     path: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    snippet: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,11 +136,15 @@ fn flatten(resp: QueryResponse) -> Vec<Retrieved> {
     for hit in resp.hits {
         out.push(Retrieved {
             session_uuid: session_uuid_from_path(&hit.path),
+            path: Some(hit.path),
+            title: hit.title,
+            snippet: hit.snippet,
         });
     }
     for hit in resp.raw_hits {
         out.push(Retrieved {
             session_uuid: Some(hit.session_id),
+            ..Retrieved::default()
         });
     }
     out
@@ -166,6 +178,8 @@ mod tests {
         let resp = QueryResponse {
             hits: vec![PageHitLite {
                 path: format!("sessions/{a}.md"),
+                title: String::new(),
+                snippet: String::new(),
             }],
             raw_hits: vec![RawHitLite { session_id: b }],
         };
