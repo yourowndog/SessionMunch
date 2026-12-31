@@ -2524,7 +2524,7 @@ mod tests {
         }
     }
 
-    /// P2 (docs/design-hindsight-borrowings.md §3): the single-page
+    /// P2 (docs/history/design-hindsight-borrowings.md §3): the single-page
     /// consolidation write cites the session it consolidated as evidence,
     /// in the same transaction as the page upsert — purely rule-based, no
     /// LLM involvement in the citation itself.
@@ -2628,7 +2628,7 @@ mod tests {
         assert!(concept.frontmatter.get("agent").is_none());
         assert!(concept.frontmatter.get("session_id").is_none());
 
-        // P2 (docs/design-hindsight-borrowings.md §3): unlike the anchor-only
+        // P2 (docs/history/design-hindsight-borrowings.md §3): unlike the anchor-only
         // `session_id`/`agent` frontmatter stamp above, EVERY page a batch
         // produces cites the session that produced it as evidence.
         let db = rusqlite::Connection::open(store.db_path()).unwrap();

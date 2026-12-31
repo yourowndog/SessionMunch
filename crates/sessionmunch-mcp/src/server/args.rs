@@ -49,7 +49,8 @@ pub(super) struct QueryArgs {
     #[serde(default)]
     pub(super) global: Option<bool>,
     /// Also return pages whose `expires_at` TTL has passed (hidden by
-    /// default; they are deleted by the next forget sweep). Default false.
+    /// default; they are deleted by the next forget sweep). Page mode only:
+    /// rejected with `unit=passage`. Default false.
     #[serde(default)]
     pub(super) include_expired: Option<bool>,
     /// Attach `score_details` to project/scopes hits: per-stream ranks

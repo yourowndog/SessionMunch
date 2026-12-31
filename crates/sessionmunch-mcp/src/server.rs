@@ -323,7 +323,7 @@ fn global_passage_filter_from_args(
         jiff::Timestamp::from_str(s.trim())
             .map(|t| t.as_microsecond())
             .map_err(|e| {
-                McpError::internal_error(format!("{label} must be an ISO-8601 instant: {e}"), None)
+                McpError::invalid_params(format!("{label} must be an ISO-8601 instant: {e}"), None)
             })
     };
     let since_us = match args.since.as_deref() {
@@ -337,7 +337,7 @@ fn global_passage_filter_from_args(
     if let (Some(a), Some(b)) = (since_us, until_us)
         && a > b
     {
-        return Err(McpError::internal_error(
+        return Err(McpError::invalid_params(
             "since must not be later than until",
             None,
         ));
@@ -351,7 +351,7 @@ fn global_passage_filter_from_args(
             for v in values {
                 let t = v.trim();
                 if t.is_empty() {
-                    return Err(McpError::internal_error(
+                    return Err(McpError::invalid_params(
                         format!("{label} entries must be non-empty"),
                         None,
                     ));
@@ -362,7 +362,7 @@ fn global_passage_filter_from_args(
         };
     let machine = match clean_list(&args.machine, "machine")? {
         Some(v) if v.is_empty() => {
-            return Err(McpError::internal_error(
+            return Err(McpError::invalid_params(
                 "machine must not be an empty list (omit it to leave unconstrained)",
                 None,
             ));
@@ -371,7 +371,7 @@ fn global_passage_filter_from_args(
     };
     let harness = match clean_list(&args.harness, "harness")? {
         Some(v) if v.is_empty() => {
-            return Err(McpError::internal_error(
+            return Err(McpError::invalid_params(
                 "harness must not be an empty list (omit it to leave unconstrained)",
                 None,
             ));
@@ -380,7 +380,7 @@ fn global_passage_filter_from_args(
     };
     let kinds = match clean_list(&args.kinds, "kinds")? {
         Some(v) if v.is_empty() => {
-            return Err(McpError::internal_error(
+            return Err(McpError::invalid_params(
                 "kinds must not be an empty list (omit it to leave unconstrained)",
                 None,
             ));
@@ -388,7 +388,7 @@ fn global_passage_filter_from_args(
         Some(v) => {
             for k in &v {
                 if !PASSAGE_PAGE_KINDS.contains(&k.as_str()) {
-                    return Err(McpError::internal_error(
+                    return Err(McpError::invalid_params(
                         format!(
                             "kinds entry '{k}' is not a known page kind (expected one of {})",
                             PASSAGE_PAGE_KINDS.join(", ")
@@ -403,7 +403,7 @@ fn global_passage_filter_from_args(
     };
     let project_ids = match clean_list(&args.source_projects, "source_projects")? {
         Some(v) if v.is_empty() => {
-            return Err(McpError::internal_error(
+            return Err(McpError::invalid_params(
                 "source_projects must not be an empty list (omit it to leave unconstrained)",
                 None,
             ));
@@ -412,7 +412,7 @@ fn global_passage_filter_from_args(
             let mut ids = Vec::with_capacity(v.len());
             for id in v {
                 let pid = ProjectId::from_str(&id).map_err(|e| {
-                    McpError::internal_error(
+                    McpError::invalid_params(
                         format!("source_projects entry must be a valid project id: {e}"),
                         None,
                     )
@@ -1084,16 +1084,13 @@ impl SessionMunchServer {
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty()))
         {
-            return Err(McpError::internal_error(
+            return Err(McpError::invalid_params(
                 "global cannot be combined with workspace/project/scopes",
                 None,
             ));
         }
-        if global && args.as_of.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-            return Err(McpError::internal_error(
-                "as_of cannot be combined with global or scopes",
-                None,
-            ));
+        if args.as_of.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            return Err(McpError::invalid_params("as_of requires unit=page", None));
         }
         let resolved_scopes = if args.scopes.is_empty() {
             None
@@ -1329,24 +1326,24 @@ impl SessionMunchServer {
         let unit = args.unit.unwrap_or(QueryUnit::Page);
         let content_budget = args.content_budget.unwrap_or(DEFAULT_CONTENT_BUDGET);
         let parent_expansion = args.parent_expansion.unwrap_or(ParentExpansion::None);
-        // A repo that opted into `[recall] default_global` (published on the
-        // ActiveProject by the hook) makes a query with NO explicit scoping
-        // behave as `global=true`. Precedence is strict: an explicit
-        // `global` / `scopes` / `workspace` / `project` arg always wins, so
-        // this only fires when the caller passed none of them.
         // The cross-project hard-filter args only apply to the
         // `global=true` + `unit=passage` path; reject them anywhere else
         // rather than silently dropping them.
         if passage_filter_args_present(&args)
             && (unit != QueryUnit::Passage || !args.global.unwrap_or(false))
         {
-            return Err(McpError::internal_error(
+            return Err(McpError::invalid_params(
                 "since/until/machine/harness/kinds/source_projects require global=true with unit=passage",
                 None,
             ));
         }
         if unit == QueryUnit::Passage {
-            let _ = include_expired;
+            if include_expired {
+                return Err(McpError::invalid_params(
+                    "include_expired requires unit=page; passage search always hides expired pages",
+                    None,
+                ));
+            }
             // Explicit `limit=0` means "no hits" in passage mode: the store
             // short-circuits on a zero limit. Every other value keeps the
             // documented 1..=100 clamp, so existing scoped passage calls are
@@ -1386,14 +1383,8 @@ impl SessionMunchServer {
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty())
             {
-                return Err(McpError::internal_error(
-                    "global cannot be combined with workspace/project/scopes",
-                    None,
-                ));
-            }
-            if global_passage_filter_from_args(&args)?.is_some() {
                 return Err(McpError::invalid_params(
-                    "global hard filters require granularity='passage' so every returned stream can enforce them",
+                    "global cannot be combined with workspace/project/scopes",
                     None,
                 ));
             }
@@ -1428,7 +1419,7 @@ impl SessionMunchServer {
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty()))
         {
-            return Err(McpError::internal_error(
+            return Err(McpError::invalid_params(
                 "scopes cannot be combined with workspace/project",
                 None,
             ));
@@ -1441,13 +1432,13 @@ impl SessionMunchServer {
         // of audit mode.
         if let Some(raw_as_of) = args.as_of.as_deref().filter(|s| !s.trim().is_empty()) {
             if args.global.unwrap_or(false) || !args.scopes.is_empty() {
-                return Err(McpError::internal_error(
+                return Err(McpError::invalid_params(
                     "as_of cannot be combined with global or scopes",
                     None,
                 ));
             }
             let instant: jiff::Timestamp = raw_as_of.trim().parse().map_err(|e| {
-                McpError::internal_error(format!("as_of must be an ISO-8601 instant: {e}"), None)
+                McpError::invalid_params(format!("as_of must be an ISO-8601 instant: {e}"), None)
             })?;
             let (ws, proj) = self
                 .effective_ids_for_read_args_with_actor(
@@ -2500,7 +2491,7 @@ impl SessionMunchServer {
                     .as_tuple()
             }
             Some(other) => {
-                return Err(McpError::internal_error(
+                return Err(McpError::invalid_params(
                     format!("unknown scope '{other}': the only supported value is \"global\""),
                     None,
                 ));

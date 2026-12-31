@@ -8,14 +8,11 @@ SessionMunch ensures your knowledge base is resilient, durable, and easily recov
 
 Back up and verify the exact candidate before upgrading. Schema migrations may make a database unreadable to an older binary; rollback requires a compatible database snapshot.
 
-- **Arch Linux (AUR):**
+- **Prebuilt binary:** download the new archive and its checksum from the [releases page](https://github.com/yourowndog/SessionMunch/releases), replace the `sessionmunch` binary, then restart the server.
+- **Docker container:** there is no published image yet, so build it from an updated checkout:
   ```bash
-  yay -Syu sessionmunch-bin
-  systemctl --user restart sessionmunch.service
-  ```
-- **Docker Container:**
-  ```bash
-  docker pull docker.io/yourowndog/sessionmunch:latest
+  git pull
+  docker build -f docker/Dockerfile -t sessionmunch:local .
   docker stop sessionmunch && docker rm sessionmunch
   # Re-run your docker run command with the existing volume
   ```

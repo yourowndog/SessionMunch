@@ -2052,7 +2052,7 @@ fn evidence_count(conn: &Connection, page_id: &PageId) -> i64 {
     .unwrap()
 }
 
-/// P2 (docs/design-hindsight-borrowings.md §3): a page write's cited
+/// P2 (docs/history/design-hindsight-borrowings.md §3): a page write's cited
 /// evidence accrues in-transaction with the upsert. Reconsolidating the
 /// same (unchanged) content from a different session still hits the
 /// content short-circuit — same page id, no new version — but the new

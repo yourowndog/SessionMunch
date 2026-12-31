@@ -3,18 +3,13 @@
 The [README quick-start](../README.md#quick-start) covers the happy
 path (a source build + Claude Code). This page covers everything else.
 
-> **Before the first tagged release.** Docker Hub images, AUR packages and
-> prebuilt archives are produced by the release workflow, so they do not exist
-> until `v0.1.0` is tagged. Until then, every command on this page still works
-> if you build the pieces locally first:
+> **What is published.** Each [release](https://github.com/yourowndog/SessionMunch/releases)
+> has prebuilt archives for Linux, macOS and Windows. There is no Docker Hub
+> image and no AUR package yet, so build those locally first:
 >
 > ```bash
 > # Docker image, under the same name the snippets below use
 > docker build -f docker/Dockerfile -t yourowndog/sessionmunch:latest .
->
-> # Native binary instead of the AUR package
-> cargo build --release --bin sessionmunch
-> install -Dm755 target/release/sessionmunch ~/.local/bin/sessionmunch
 > ```
 
 - [Server on a different machine](#server-on-a-different-machine)
@@ -211,9 +206,10 @@ take precedence — see
 
 ## Arch Linux native packages (AUR)
 
-> Not on the AUR yet. The packages are published with the first tagged
-> release; until then, use the source build above or run `makepkg -si` in
-> `packaging/aur/` against a tagged release.
+> Not on the AUR yet. The AUR [stopped accepting new accounts in
+> 2026](https://linuxiac.com/arch-linux-blocks-new-aur-registrations-amid-malware-cleanup/),
+> so the packages cannot be published until it reopens. Until then, install a
+> prebuilt archive from the releases page or use a source build.
 
 Use the native packages when you want `/usr/bin/sessionmunch` plus systemd units
 instead of the Docker wrapper. The package installs the binary and hook sources
@@ -225,6 +221,8 @@ startup, process supervision/restart, and journal logging. It is **not** a captu
 hook — recording and ingestion are triggered by client integrations, agent hooks, or direct API calls.
 
 ### Package choice
+
+Once the packages are published:
 
 ```bash
 yay -S sessionmunch-bin    # prebuilt Linux x86_64/aarch64 binary, fastest install

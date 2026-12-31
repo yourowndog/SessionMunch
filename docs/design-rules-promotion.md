@@ -5,7 +5,7 @@ is the balance research the feature needs before code.*
 
 ## 1. The idea, and the trap
 
-Insight borrowed from ECC (`docs/research-ecc.md`): **"Memory is unreviewed
+Insight borrowed from ECC (`docs/history/research-ecc.md`): **"Memory is unreviewed
 context, not executable policy. Promote accepted knowledge into governed
 project documentation."** sessionmunch already gestures at this — the lint emits
 a `rule_suggestion` finding ("this page looks like a durable rule; consider
@@ -153,7 +153,7 @@ Nothing here needs a new subsystem — it composes primitives 2.0 already ships:
 - **The write surface:** the `routing_snippet` marker-block mechanism that
   already manages a delimited region of CLAUDE.md/AGENTS.md.
 - **Confidence:** to be surfaced (a small, legible addition — see
-  `docs/research-ecc.md`).
+  `docs/history/research-ecc.md`).
 
 ## 8. Proposed 2.1 scope vs later
 
@@ -199,4 +199,4 @@ things that write the managed block. §6 reflects this.)*
 - [CLAUDE.md Best Practices: What the Evidence Supports (2026) — Alex Dunlop](https://www.alexdunlop.com/writing/claude-md-best-practices)
 - [AGENTS.md Best Practices: Template and Guide (2026) — BetterClaw](https://www.betterclaw.io/blog/agents-md-best-practices)
 - [CLAUDE.md Best Practices, 2026 — AgentLint](https://www.agentlint.app/blog/claude-md-best-practices-2026/)
-- `docs/research-ecc.md` (ECC's "memory as context, not policy")
+- `docs/history/research-ecc.md` (ECC's "memory as context, not policy")

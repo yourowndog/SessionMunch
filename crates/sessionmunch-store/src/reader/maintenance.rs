@@ -159,7 +159,7 @@ impl ReaderPool {
     }
 
     /// Number of `page_evidence` rows for each of `page_ids` (P2,
-    /// docs/design-hindsight-borrowings.md §3): what produced or
+    /// docs/history/design-hindsight-borrowings.md §3): what produced or
     /// reaffirmed that page version. One batch query for the whole
     /// result page — never one per hit — so
     /// [`Self::hybrid_search_explained`] can attach

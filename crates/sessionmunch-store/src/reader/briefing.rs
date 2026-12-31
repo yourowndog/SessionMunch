@@ -167,7 +167,7 @@ impl ReaderPool {
     ///
     /// `settled_first` opts into populating [`BriefingSnapshot::settled`]
     /// with the project's highest-standing `rule`/`decision` pages (P4,
-    /// docs/design-hindsight-borrowings.md §5); `false` leaves the
+    /// docs/history/design-hindsight-borrowings.md §5); `false` leaves the
     /// snapshot byte-for-byte as before.
     ///
     /// # Errors

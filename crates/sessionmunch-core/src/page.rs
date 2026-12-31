@@ -82,7 +82,7 @@ pub struct NewPage {
     #[serde(default)]
     pub entities: Vec<String>,
     /// Evidence sources backing this write (P2,
-    /// docs/design-hindsight-borrowings.md §3): what produced or
+    /// docs/history/design-hindsight-borrowings.md §3): what produced or
     /// reaffirmed this page version. The store inserts one
     /// `page_evidence` row per entry, in the same transaction as the
     /// page upsert (V63), `INSERT OR IGNORE` so re-citing the same
@@ -94,7 +94,7 @@ pub struct NewPage {
 }
 
 /// One piece of evidence supporting a page write (P2,
-/// docs/design-hindsight-borrowings.md §3). Additive substrate only this
+/// docs/history/design-hindsight-borrowings.md §3). Additive substrate only this
 /// release: recorded and surfaced via `SearchExplain::evidence_count`,
 /// never consulted by ranking.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
