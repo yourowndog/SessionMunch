@@ -538,8 +538,12 @@ fn hosted_chat_exports_are_searchable_and_account_scoped() {
     let replay = run_json(&mut import_gemini(&second_data, "hosted"));
     assert_eq!(replay["events_already_known"], 2, "{replay}");
     // Private history never follows the chat identity into another scope.
-    let moved = run_json(&mut import_gemini(&second_data, "elsewhere"));
+    let moved = import_gemini(&second_data, "elsewhere").output().unwrap();
+    assert!(!moved.status.success());
+    let moved: serde_json::Value = serde_json::from_slice(&moved.stdout).unwrap();
     assert_eq!(moved["events_delivered"], 0, "{moved}");
+    let problem = moved["delivery_problem"].as_str().unwrap();
+    assert!(problem.contains("hub rejected"), "{moved}");
     let hits = run_json(child(&node_data, &home, &url).args([
         "search-events",
         "geminihostedcanary",
