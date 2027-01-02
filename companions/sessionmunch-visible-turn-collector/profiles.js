@@ -67,7 +67,7 @@ globalThis.__sessionmunchProfiles = {
       assistant: 'message-content .markdown-main-panel, [data-model-response-turn-id]',
     },
     // Labels, icons and controls drawn inside a message are not its text.
-    textSkipSelector: "button, mat-icon, model-thoughts, .cdk-visually-hidden, .code-block-decoration, [data-hide-from-message-actions], [data-suppress-highlight-to-ask]",
+    textSkipSelector: "button, mat-icon, model-thoughts, .cdk-visually-hidden, .code-block-decoration, .hide-from-message-actions, [data-hide-from-message-actions], [data-suppress-highlight-to-ask]",
     // History has no time and may also come from a Takeout import, so only an
     // exchange seen while it streams is canonical.
     livePairOnly: true,

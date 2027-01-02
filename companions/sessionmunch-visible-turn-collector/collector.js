@@ -132,23 +132,32 @@
     // it. innerText cannot leave out a control in the middle of a message.
     function renderedText(root, skip) {
       let out = "";
-      const line = () => { if (out && !out.endsWith("\n")) out += "\n"; };
+      // The edges of a block break the line, but only around text: an empty
+      // block in mid-sentence (Gemini's citation markers) leaves no trace.
+      let broken = false;
+      const add = (text) => {
+        if (broken && out && !out.endsWith("\n")) out += "\n";
+        broken = false;
+        out += text;
+      };
       const walk = (node, pre) => {
         if (node.nodeType === 3) {
-          const text = pre ? node.data : node.data.replace(/\s+/g, " ");
-          out += !pre && (out === "" || /\s$/.test(out)) ? text.replace(/^ /, "") : text;
+          let text = pre ? node.data : node.data.replace(/\s+/g, " ");
+          if (!pre && (out === "" || broken || /\s$/.test(out))) text = text.replace(/^ /, "");
+          if (text) add(text);
           return;
         }
         if (node.nodeType !== 1 || (skip && node.matches(skip))) return;
-        if (node.tagName === "BR") { out += "\n"; return; }
+        if (node.tagName === "BR") { add("\n"); return; }
         const style = global.getComputedStyle(node);
         if (style.display === "none" || style.visibility === "hidden") return;
         const cell = style.display === "table-cell";
         const block = !cell && !/^(inline|contents)/.test(style.display);
-        if (block) line();
+        const before = { length: out.length, broken };
+        if (block) broken = true;
         for (const child of node.childNodes) walk(child, /^(pre|break-spaces)/.test(style.whiteSpace));
-        if (cell) out += "\t";
-        if (block) line();
+        if (cell) add("\t");
+        if (block) broken = out.length > before.length || before.broken;
       };
       walk(root, false);
       return out.replace(/[ \t]+\n/g, "\n").replace(/^\n+|\s+$/g, "");
