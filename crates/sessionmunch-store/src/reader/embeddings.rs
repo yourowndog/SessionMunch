@@ -191,41 +191,14 @@ impl ReaderPool {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn top_embedding_hits_for_project(
-        &self,
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
-        query_vec: Vec<f32>,
-        provider: String,
-        model: String,
-        dim: u32,
-        limit: usize,
-        expiry_cutoff_us: i64,
-    ) -> StoreResult<Vec<(PageId, PagePath, f32)>> {
-        self.top_embedding_hits_in_table(
-            EmbeddingTable::Body,
-            workspace_id,
-            project_id,
-            query_vec,
-            provider,
-            model,
-            dim,
-            limit,
-            expiry_cutoff_us,
-        )
-        .await
-    }
-
     /// Cosine top-`limit` over one embedding table for the latest, unexpired
-    /// pages of a project. The body and L0-abstract tables share a schema,
+    /// pages of `scopes`. The body and L0-abstract tables share a schema,
     /// so the scan differs only in which table it reads.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn top_embedding_hits_in_table(
         &self,
         table: EmbeddingTable,
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
+        scopes: &[(WorkspaceId, ProjectId)],
         query_vec: Vec<f32>,
         provider: String,
         model: String,
@@ -237,36 +210,32 @@ impl ReaderPool {
             return Ok(Vec::new());
         }
         let table = table.name();
+        let scopes = scopes.to_vec();
         self.with_conn(move |conn| {
+            let mut sql_params = Vec::with_capacity(scopes.len() * 2 + 4);
+            let scope = in_scopes("pages", &scopes, &mut sql_params);
+            sql_params.push(Value::Integer(expiry_cutoff_us));
+            sql_params.push(Value::Text(provider));
+            sql_params.push(Value::Text(model));
+            sql_params.push(Value::Integer(i64::from(dim)));
             let sql = format!(
                 "SELECT {table}.page_id, {table}.vector, pages.path \
                  FROM {table} \
                  JOIN pages ON pages.id = {table}.page_id \
-                 WHERE pages.workspace_id = ?1 \
-                   AND pages.project_id = ?2 \
+                 WHERE {scope} \
                    AND pages.is_latest = 1{not_expired} \
-                   AND {table}.provider = ?3 \
-                   AND {table}.model = ?4 \
-                   AND {table}.dim = ?5",
-                not_expired = not_expired("pages", "?6"),
+                   AND {table}.provider = ? \
+                   AND {table}.model = ? \
+                   AND {table}.dim = ?",
+                not_expired = not_expired("pages", "?"),
             );
             let mut stmt = conn.prepare_cached(&sql)?;
-            let rows = stmt.query_map(
-                params![
-                    workspace_id.as_bytes(),
-                    project_id.as_bytes(),
-                    provider,
-                    model,
-                    dim,
-                    expiry_cutoff_us,
-                ],
-                |row| {
-                    let id_bytes: Vec<u8> = row.get(0)?;
-                    let vec_bytes: Vec<u8> = row.get(1)?;
-                    let path: String = row.get(2)?;
-                    Ok((id_bytes, vec_bytes, path))
-                },
-            )?;
+            let rows = stmt.query_map(params_from_iter(sql_params.iter()), |row| {
+                let id_bytes: Vec<u8> = row.get(0)?;
+                let vec_bytes: Vec<u8> = row.get(1)?;
+                let path: String = row.get(2)?;
+                Ok((id_bytes, vec_bytes, path))
+            })?;
 
             let mut out = Vec::new();
             for row in rows {

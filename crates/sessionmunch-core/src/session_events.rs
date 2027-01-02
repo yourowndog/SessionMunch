@@ -228,8 +228,8 @@ pub struct SessionEventSearch {
     pub query: String,
     /// Maximum hits (clamped to 1..=1000).
     pub limit: usize,
-    /// Restrict to one workspace and project.
-    pub scope: Option<(WorkspaceId, ProjectId)>,
+    /// Restrict to these workspace and project pairs. Empty searches all.
+    pub scopes: Vec<(WorkspaceId, ProjectId)>,
     /// Restrict to one project regardless of workspace. Used by global
     /// cross-project retrieval filters where project ids are authoritative.
     pub project: Option<ProjectId>,

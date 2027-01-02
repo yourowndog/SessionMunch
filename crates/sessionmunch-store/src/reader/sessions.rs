@@ -165,7 +165,7 @@ impl ReaderPool {
         self.search_session_events_filtered(SessionEventSearch {
             query,
             limit,
-            scope: Some((workspace_id, project_id)),
+            scopes: vec![(workspace_id, project_id)],
             ..SessionEventSearch::default()
         })
         .await

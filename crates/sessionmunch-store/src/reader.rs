@@ -60,6 +60,27 @@ fn now_us() -> i64 {
     Timestamp::now().as_microsecond()
 }
 
+/// SQL condition limiting `table` to `scopes`, as bare `?` placeholders whose
+/// values are appended to `params` in the same order.
+///
+/// One scope stays a plain equality so its index use does not change.
+pub(crate) fn in_scopes(
+    table: &str,
+    scopes: &[(WorkspaceId, ProjectId)],
+    params: &mut Vec<Value>,
+) -> String {
+    for (workspace_id, project_id) in scopes {
+        params.push(Value::Blob(workspace_id.as_bytes().to_vec()));
+        params.push(Value::Blob(project_id.as_bytes().to_vec()));
+    }
+    if scopes.len() == 1 {
+        format!("{table}.workspace_id = ? AND {table}.project_id = ?")
+    } else {
+        let values = vec!["(?, ?)"; scopes.len()].join(", ");
+        format!("({table}.workspace_id, {table}.project_id) IN (VALUES {values})")
+    }
+}
+
 fn page_kind_expr(path_column: &str, frontmatter_column: &str) -> String {
     format!(
         "COALESCE( \

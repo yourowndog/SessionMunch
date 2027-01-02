@@ -66,6 +66,7 @@ const TEST_TTL: Duration = Duration::from_secs(60);
 struct Harness {
     router: Router,
     active_project: ActiveProject,
+    hook_queue: Arc<tokio::sync::Semaphore>,
     _store: Store,
     _wiki: Wiki,
     _tmp: TempDir,
@@ -146,6 +147,9 @@ impl Harness {
 
         let project_cache: sessionmunch_hooks::ProjectCache =
             Arc::new(tokio::sync::Mutex::new(ProjectCacheStore::default()));
+        let hook_queue = Arc::new(tokio::sync::Semaphore::new(
+            DEFAULT_HOOK_INGEST_MAX_IN_FLIGHT,
+        ));
         let hooks = hook_router(HookState {
             ingest_metrics: std::sync::Arc::new(sessionmunch_core::IngestMetrics::default()),
             workspace_id: ws,
@@ -157,9 +161,7 @@ impl Harness {
             sanitizer: sessionmunch_core::Sanitizer::default(),
             project_cache,
             active_project: active_project.clone(),
-            ingest_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                DEFAULT_HOOK_INGEST_MAX_IN_FLIGHT,
-            )),
+            ingest_semaphore: hook_queue.clone(),
             ingest_gates: sessionmunch_hooks::IngestGates::default(),
             consolidate_on_session_end: false,
             consolidate_on_compact: true,
@@ -187,6 +189,7 @@ impl Harness {
         Self {
             router,
             active_project,
+            hook_queue,
             _store: store,
             _wiki: wiki,
             _tmp: tmp,
@@ -939,11 +942,21 @@ async fn sustained_per_session_isolation_holds_under_continuous_traffic() {
     for i in 1..=SESSIONS {
         let router = h.router.clone();
         let session = format!("sustained-sess-{i}");
+        let hook_queue = h.hook_queue.clone();
         let deadline = std::time::Instant::now() + duration;
         drivers.push(tokio::spawn(async move {
             let mut ops = 0_u64;
             let mut first_leak: Option<String> = None;
             while std::time::Instant::now() < deadline {
+                // Hooks are processed after the 202, so nothing else ties the
+                // send rate to what this machine can store. A slow disk would
+                // fill the queue and draw the 429 it is meant to, which says
+                // nothing about isolation. Keep the queue at most half full.
+                if hook_queue.available_permits() < DEFAULT_HOOK_INGEST_MAX_IN_FLIGHT / 2 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    continue;
+                }
+
                 // 1. Hook to pin active project = proj-i for this session.
                 let resp = router
                     .clone()

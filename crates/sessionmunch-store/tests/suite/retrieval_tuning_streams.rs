@@ -259,3 +259,87 @@ async fn abstract_vector_stream_is_opt_in() {
         .unwrap();
     assert_eq!(hits[0].path.as_str(), "notes/b.md");
 }
+
+/// Searching several projects must rank their pages as one list. Ranked
+/// apart, every project's best page ties for first however weak it is.
+#[tokio::test]
+async fn several_scopes_rank_as_one_list_and_stay_isolated() {
+    let (_tmp, store, ws, strong) = two_page_store().await;
+    let weak = store
+        .writer
+        .get_or_create_project(ws, "weak", None)
+        .await
+        .unwrap();
+    let outside = store
+        .writer
+        .get_or_create_project(ws, "outside", None)
+        .await
+        .unwrap();
+    let filler = "unrelated words about gardening and weather ".repeat(20);
+    for (proj, path, body) in [
+        (
+            strong,
+            "notes/best.md",
+            "zebraquux migration zebraquux plan".to_string(),
+        ),
+        (
+            strong,
+            "notes/second.md",
+            "zebraquux migration steps".to_string(),
+        ),
+        (
+            weak,
+            "notes/best.md",
+            format!("{filler} zebraquux {filler}"),
+        ),
+        (
+            outside,
+            "notes/best.md",
+            "zebraquux migration zebraquux".to_string(),
+        ),
+    ] {
+        store
+            .writer
+            .upsert_page(page(ws, proj, path, "page", &body, Tier::Semantic))
+            .await
+            .unwrap();
+    }
+    let search = |scopes: Vec<_>, explain| {
+        let reader = store.reader.clone();
+        async move {
+            reader
+                .hybrid_search_scopes(
+                    &scopes,
+                    "zebraquux migration",
+                    None,
+                    "",
+                    "",
+                    0,
+                    10,
+                    None,
+                    explain,
+                )
+                .await
+                .unwrap()
+        }
+    };
+
+    let hits = search(vec![(ws, weak), (ws, strong)], true).await;
+    let order: Vec<&str> = hits.iter().map(|(hit, _)| hit.path.as_str()).collect();
+    // The weak page shares its path with the best one and comes last; the
+    // project that was not asked for contributes nothing.
+    assert_eq!(order, ["notes/best.md", "notes/second.md", "notes/best.md"]);
+    let ranks: Vec<_> = hits
+        .iter()
+        .map(|(_, details)| details.as_ref().unwrap().fts_rank)
+        .collect();
+    assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
+    assert!(
+        hits.iter()
+            .all(|(_, d)| d.as_ref().unwrap().evidence_count == Some(0))
+    );
+
+    let plain = search(vec![(ws, weak), (ws, strong)], false).await;
+    assert!(plain.iter().all(|(_, details)| details.is_none()));
+    assert!(search(Vec::new(), false).await.is_empty());
+}
