@@ -415,6 +415,34 @@ impl ReaderPool {
         .await
     }
 
+    /// Load the stored bodies of page versions a scoped search returned.
+    ///
+    /// Ids are not checked against a scope here, so pass only ids that came
+    /// from a query that already was. Unknown ids are absent from the map.
+    ///
+    /// # Errors
+    /// Propagates any SQL or pool error.
+    pub async fn page_bodies(
+        &self,
+        ids: Vec<PageId>,
+    ) -> StoreResult<std::collections::HashMap<PageId, String>> {
+        self.with_conn(move |conn| {
+            let marks = vec!["?"; ids.len()].join(", ");
+            let mut stmt =
+                conn.prepare(&format!("SELECT id, body FROM pages WHERE id IN ({marks})"))?;
+            let rows = stmt
+                .query_map(params_from_iter(ids.iter().map(PageId::as_bytes)), |row| {
+                    Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?))
+                })?;
+            rows.map(|row| {
+                let (id, body) = row?;
+                Ok((PageId::from_slice(&id)?, body))
+            })
+            .collect()
+        })
+        .await
+    }
+
     /// Return the latest page version id for one fully scoped path.
     ///
     /// # Errors

@@ -1605,6 +1605,7 @@ sessionmunch works in three intensity tiers:
 | **+ ChatGPT/Codex OAuth** | Same LLM features using a ChatGPT Pro/Plus login instead of an OpenAI Platform key | `SESSIONMUNCH_LLM_PROVIDER=openai-oauth` + `sessionmunch auth login openai-oauth` | Uses your ChatGPT subscription |
 | **+ GitHub Copilot** | Same LLM features using a GitHub Copilot subscription | `SESSIONMUNCH_LLM_PROVIDER=copilot` + `sessionmunch auth login copilot` or `COPILOT_GITHUB_TOKEN` | Uses your Copilot subscription |
 | **+ LLM reranking** | At most one relevance pass over up to 30 bounded project/scopes search candidates; normal order is preserved on invalid, failed, timed-out, or concurrency-saturated responses | `SESSIONMUNCH_RERANKER=llm` + any configured LLM provider | One LLM call per eligible query, at most four concurrently |
+| **+ Hosted JEV reranking** | Same bounds and fallback, judged by TypeSafe's JEV model from up to 4,000 bytes of each page. Sends queries and page text to OpenRouter | `SESSIONMUNCH_RERANKER=jev-hosted` + `OPENROUTER_API_KEY` | ~$0.0004 per eligible query |
 | **+ Hybrid retrieval** | Adds vector cosine similarity to FTS5 + entity + graph RRF. Better recall on paraphrased queries | `SESSIONMUNCH_EMBEDDING_PROVIDER=openai` + `OPENAI_API_KEY` (or `EMBEDDING_API_KEY`) | ~$0.0001 / page on backfill |
 
 ### Recommended models (chosen as defaults)

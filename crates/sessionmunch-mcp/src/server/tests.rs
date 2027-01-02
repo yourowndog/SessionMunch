@@ -462,6 +462,98 @@ async fn multi_scope_query_invokes_the_reranker_once_after_fusion() {
     assert_ne!(proj, other);
 }
 
+/// Records what it is given, asking for `budget` bytes of page text.
+struct PageTextReranker {
+    budget: Option<usize>,
+    seen: std::sync::Mutex<Vec<sessionmunch_llm::RerankCandidate>>,
+}
+
+#[async_trait::async_trait]
+impl sessionmunch_llm::Reranker for PageTextReranker {
+    fn name(&self) -> &'static str {
+        "page-text"
+    }
+
+    fn model(&self) -> &str {
+        "stub-model"
+    }
+
+    fn page_text_budget(&self) -> Option<usize> {
+        self.budget
+    }
+
+    async fn rerank(
+        &self,
+        _query: &str,
+        candidates: &[sessionmunch_llm::RerankCandidate],
+    ) -> sessionmunch_llm::LlmResult<Vec<sessionmunch_llm::RerankScore>> {
+        *self.seen.lock().unwrap() = candidates.to_vec();
+        Err(sessionmunch_llm::LlmError::UnexpectedShape("stub".into()))
+    }
+}
+
+#[tokio::test]
+async fn page_text_is_loaded_redacted_and_bounded_only_when_asked_for() {
+    let (_tmp, store, server, ws, proj) = setup_server().await;
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let mut hits = rerank_test_hits(3);
+    for (idx, body) in [
+        // Written by hand, so never sanitized on the way in.
+        format!("full page text, token {secret}"),
+        format!(
+            "{}\n## AI summary\n\nthe short version {}",
+            "card facts ".repeat(900),
+            "x".repeat(900)
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        hits[idx].0.id = store
+            .writer
+            .upsert_page(NewPage {
+                workspace_id: ws,
+                project_id: proj,
+                path: hits[idx].0.path.clone(),
+                title: format!("Page {idx}"),
+                body,
+                tier: Tier::Semantic,
+                frontmatter_json: serde_json::json!({}),
+                pinned: false,
+                links: Vec::new(),
+                author_id: None,
+                expires_at: None,
+                entities: Vec::new(),
+                evidence: Vec::new(),
+            })
+            .await
+            .unwrap();
+    }
+    let seen_with = async |budget| {
+        let reranker = Arc::new(PageTextReranker {
+            budget,
+            seen: std::sync::Mutex::default(),
+        });
+        let server = server.clone().with_reranker(reranker.clone());
+        server.rerank_hits("query", hits.clone(), 3).await;
+        let seen = reranker.seen.lock().unwrap();
+        seen.iter().map(|c| c.snippet.clone()).collect::<Vec<_>>()
+    };
+
+    let text = seen_with(Some(500)).await;
+    assert!(text[0].starts_with("full page text, token "), "{}", text[0]);
+    assert!(!text[0].contains(&secret), "{}", text[0]);
+    assert!(text[1].starts_with("## AI summary"), "{}", text[1]);
+    assert!(text[1].len() <= 500);
+    // No stored page behind this hit: its search snippet still stands.
+    assert_eq!(text[2], "candidate 2");
+
+    assert_eq!(
+        seen_with(None).await,
+        ["candidate 0", "candidate 1", "candidate 2"]
+    );
+}
+
 #[tokio::test]
 async fn global_query_does_not_invoke_the_project_reranker() {
     let (_tmp, _store, server, _ws, _proj) = setup_server().await;

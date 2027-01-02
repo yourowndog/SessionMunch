@@ -30,7 +30,7 @@ Apart from that model download, SessionMunch opens outbound connections only whe
 - Remote embedding calls (`embedding_provider = "openai" | "voyage" | "google" | "openai-compat"`)
 - Remote summarization calls (`summarizer_provider = "anthropic" | "openai" | "google" | "openai-compat"`)
 - Remote LLM reranking (`SESSIONMUNCH_RERANKER=llm`)
-- Future JEV reranking calls, if that optional integration is enabled in a later release
+- Hosted JEV reranking (`SESSIONMUNCH_RERANKER=jev-hosted`), which sends the query and up to 4,000 bytes of each candidate page to OpenRouter, with zero data retention required. The similarly named `jev` setting runs locally and sends nothing
 - API integrations (e.g. Jira/GitHub issue sync hooks)
 
 When a remote provider is configured, payloads travel directly and exclusively over encrypted HTTPS to that provider's configured endpoint. No secondary telemetry or payload mirror exists.

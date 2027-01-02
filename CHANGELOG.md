@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `reranker = "jev-hosted"`, which reorders search results with TypeSafe's JEV model through OpenRouter. It is off by default because it sends queries and page text off the machine. On 470 public questions the right session came first 62% of the time, up from 53%. The existing `jev` setting still runs locally. (#76)
 - Live capture now also stores Gemini messages that appear in an enrolled chat after its first visit, such as ones written on a phone. Before, only replies seen while they streamed were stored. (#74)
 - Added `capture-host enroll --from-start` for Gemini, which also stores the messages already in a chat. (#74)
 

@@ -165,6 +165,21 @@ With `reranker = "llm"`, SessionMunch sends the bounded query plus candidate tit
 
 The v0.2.0 source supports `reranker = "jev"`. JEV scores distinct query terms in candidate titles and snippets, giving more weight to title matches. It runs locally on an existing shortlist without a model call. On the public LongMemEval-S test it lowered first-place hits from 53% to 41%, so leave it off unless your own tests show a gain. It is not the hosted JEV model; see the [comparison](benchmarks/jev-rerank-2026-12-31.md). The v0.1.0 binaries support optional LLM reranking and predate JEV. See the [evaluation and limits](benchmarks/retrieval-2026-12-27.md).
 
+### Hosted JEV reranking (sends text off the machine)
+
+```toml
+# Off by default. The key goes in the environment: OPENROUTER_API_KEY=...
+# reranker = "jev-hosted"
+```
+
+`reranker = "jev-hosted"` asks TypeSafe's JEV model, through OpenRouter, how likely each page is to answer the query. On 470 public LongMemEval-S questions, using word search only, it raised first-place hits from 53% to 62% for about $0.0004 per search. See the [comparison](benchmarks/jev-rerank-2026-12-31.md).
+
+- **What is sent:** the query (up to 1,000 bytes), and the title and up to 4,000 bytes of text from each of up to 30 pages found by the search. Titles and page text are redacted again first; the query is not. Page ids, paths and project names are not sent as fields, but can appear in the text.
+- **Where it goes:** OpenRouter, with its zero-data-retention and no-data-collection routing both required. OpenRouter refuses the request if no such endpoint is available.
+- **When it fails:** a request that takes over five seconds, an error or an incomplete answer keeps the normal order. The server refuses to start if the key is missing.
+- **What is not reranked:** `global=true`, `as_of` and passage searches, and session evidence.
+
+
 ---
 
 ## Privacy, Sanitization & Retention

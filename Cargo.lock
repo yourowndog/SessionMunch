@@ -3529,6 +3529,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "futures-util",
  "jiff 0.2.24",
  "regex",
  "reqwest 0.12.28",

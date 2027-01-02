@@ -57,6 +57,12 @@ pub trait Reranker: Send + Sync {
     /// Model identifier backing this reranker.
     fn model(&self) -> &str;
 
+    /// Bytes of page text this reranker wants in each candidate's `snippet`.
+    /// `None`, the default, leaves the search snippet there.
+    fn page_text_budget(&self) -> Option<usize> {
+        None
+    }
+
     /// Score every candidate against `query`. Implementations may return
     /// scores in any order, but must return exactly one finite `[0, 1]`
     /// score for every candidate. Callers reject malformed or partial
@@ -73,12 +79,12 @@ pub trait Reranker: Send + Sync {
 /// single request.
 const SNIPPET_BUDGET_BYTES: usize = 600;
 /// Title budget in the rerank prompt.
-const TITLE_BUDGET_BYTES: usize = 200;
+pub(crate) const TITLE_BUDGET_BYTES: usize = 200;
 /// Query budget in the rerank prompt.
-const QUERY_BUDGET_BYTES: usize = 1_000;
+pub(crate) const QUERY_BUDGET_BYTES: usize = 1_000;
 const ELLIPSIS_BYTES: usize = "…".len();
 
-fn truncate_prompt_value(value: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_prompt_value(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value.to_owned();
     }

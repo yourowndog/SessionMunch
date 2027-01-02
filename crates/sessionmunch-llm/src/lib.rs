@@ -77,6 +77,7 @@ pub mod fallback;
 pub mod gemini;
 pub mod google;
 pub mod health;
+pub mod jev_hosted;
 #[cfg(feature = "local-embeddings")]
 pub mod local;
 pub mod oidc;
@@ -115,6 +116,7 @@ pub use health::{
     CandidateHealth, ProviderHealth, ProviderHealthSnapshot, ProviderHealthStatus,
     ProviderRoleHealthSnapshot,
 };
+pub use jev_hosted::HostedJevReranker;
 #[cfg(feature = "local-embeddings")]
 pub use local::{LOCAL_DIM, LOCAL_MODEL, LocalEmbedder, fetch_model, model_present};
 pub use oidc::{

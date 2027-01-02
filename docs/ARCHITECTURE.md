@@ -153,6 +153,8 @@ from hook paths.
    bounded titles/snippets to the configured provider after project/scope
    fusion; it is limited to one call per query and four calls in flight, and any
    invalid, failed, timed-out, or saturated attempt preserves the local order.
+   `jev-hosted` takes the same path and limits, but sends page text instead of
+   snippets, in up to three parallel requests.
    Global and supplemental global-preference results do not take this path. If
    compiled wiki pages miss entirely in default, explicit project, or explicit
    `scopes` mode, bounded raw observation FTS returns fallback `raw_hits`;
@@ -681,7 +683,9 @@ SESSIONMUNCH_LLM_HEADERS      optional extra HTTP headers on every chat request,
                            Values are never logged. A header value cannot
                            contain a comma through the env var — use
                            `llm_headers = [...]` in config.toml for that.
-SESSIONMUNCH_RERANKER         optional `llm`; reranks project/scopes query candidates
+SESSIONMUNCH_RERANKER         optional `llm`, `jev` (local) or `jev-hosted`; reranks
+                           project/scopes query candidates
+OPENROUTER_API_KEY         required by `jev-hosted`, read by nothing else
 COPILOT_GITHUB_TOKEN       optional GitHub token for copilot
 GITHUB_COPILOT_API_TOKEN   optional pre-minted Copilot API token
 COPILOT_API_URL            optional Copilot API base URL override

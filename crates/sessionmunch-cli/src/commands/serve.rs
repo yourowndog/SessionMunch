@@ -45,7 +45,7 @@ use sessionmunch_web::{WebMountSpec, normalize_prefix, split_web_routers, web_ba
 use sessionmunch_wiki::{WatcherHandle, Wiki, migrations, run_wiki_migrations};
 use sessionmunch_workstream::ArtifactStore;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::cli::{ServeArgs, TransportKind};
 use crate::config::{AuthSettings, AutoImproveSettings, Config, MaintenanceSettings};
@@ -1993,6 +1993,20 @@ fn configure_consolidator(
     // a typo'd or provider-less `SESSIONMUNCH_RERANKER` surfaces instead of
     // looking enabled while eligible queries keep their normal ranking.
     let want_reranker = config.reranker_choice()?;
+    match want_reranker {
+        // Needs the LLM provider built below.
+        RerankerChoice::None | RerankerChoice::Llm => {}
+        RerankerChoice::Jev => {
+            info!("provider-free Jev memory_query reranking enabled");
+            server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
+        }
+        RerankerChoice::JevHosted => {
+            let reranker = sessionmunch_llm::HostedJevReranker::new(&config.hosted_jev_auth())
+                .context("SESSIONMUNCH_RERANKER=jev-hosted")?;
+            warn!("hosted JEV reranking enabled: queries and page text are sent to OpenRouter");
+            server = server.with_reranker(Arc::new(reranker));
+        }
+    }
     // Build the consolidator (if LLM configured) once, then share the
     // Arc between the MCP server (for `memory_consolidate` + lint),
     // the hook router (for PreCompact checkpointing), and the admin
@@ -2002,19 +2016,12 @@ fn configure_consolidator(
             "SESSIONMUNCH_LLM_PROVIDER unset; memory_consolidate disabled, PreCompact \
              falls back to rule-based checkpoint, lint runs rule-based only"
         );
-        match want_reranker {
-            RerankerChoice::None => {}
-            RerankerChoice::Llm => {
-                anyhow::bail!(
-                    "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
-                     judges candidates with the configured LLM provider. Set a provider or \
-                     unset SESSIONMUNCH_RERANKER."
-                );
-            }
-            RerankerChoice::Jev => {
-                info!("provider-free Jev memory_query reranking enabled");
-                server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
-            }
+        if want_reranker == RerankerChoice::Llm {
+            anyhow::bail!(
+                "SESSIONMUNCH_RERANKER=llm requires SESSIONMUNCH_LLM_PROVIDER: the reranker \
+                 judges candidates with the configured LLM provider. Set a provider or \
+                 unset SESSIONMUNCH_RERANKER."
+            );
         }
         return Ok(ConsolidatorSetup {
             server,
@@ -2057,11 +2064,6 @@ fn configure_consolidator(
         ),
     );
     server = server.with_consolidator_arc(wiki.clone(), llm.clone(), consolidator.clone());
-    // Jev runs without provider calls; Llm judges via the configured provider.
-    if want_reranker == RerankerChoice::Jev {
-        info!("provider-free Jev memory_query reranking enabled");
-        server = server.with_reranker(Arc::new(sessionmunch_llm::JevReranker::new()));
-    }
     if want_reranker == RerankerChoice::Llm {
         info!(
             provider = llm.name(),

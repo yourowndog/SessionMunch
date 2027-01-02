@@ -128,6 +128,7 @@ pub async fn run(args: RetrievalArgs) -> Result<()> {
     let mode = match args.reranker {
         server::EvalReranker::None => mode.to_string(),
         server::EvalReranker::Jev => format!("{mode} + jev reranker"),
+        server::EvalReranker::JevHosted => format!("{mode} + hosted JEV reranker"),
     };
     let server = EvalServer::launch(
         &args.server_bin,

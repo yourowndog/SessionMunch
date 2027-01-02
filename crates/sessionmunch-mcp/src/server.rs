@@ -906,7 +906,7 @@ impl SessionMunchServer {
             hits.truncate(limit);
             return hits;
         };
-        let candidates: Vec<sessionmunch_llm::RerankCandidate> = hits
+        let mut candidates: Vec<sessionmunch_llm::RerankCandidate> = hits
             .iter()
             .take(candidate_count)
             .map(|(hit, _)| sessionmunch_llm::RerankCandidate {
@@ -915,6 +915,15 @@ impl SessionMunchServer {
                 snippet: hit.snippet.clone(),
             })
             .collect();
+        if let Some(budget) = reranker.page_text_budget()
+            && let Err(e) = self
+                .fill_page_text(&hits[..candidate_count], &mut candidates, budget)
+                .await
+        {
+            tracing::warn!(error = %e, "loading page text failed; keeping pre-rerank order");
+            hits.truncate(limit);
+            return hits;
+        }
         let scored = match tokio::time::timeout(timeout, reranker.rerank(query, &candidates)).await
         {
             Ok(Ok(scores)) => scores,
@@ -994,6 +1003,28 @@ impl SessionMunchServer {
         out.extend(tail);
         out.truncate(limit);
         out
+    }
+
+    /// Replace each candidate's search snippet with page text, redacted again
+    /// because a page edited by hand never passed the sanitizer.
+    async fn fill_page_text(
+        &self,
+        hits: &[(PageHit, Option<sessionmunch_store::SearchExplain>)],
+        candidates: &mut [sessionmunch_llm::RerankCandidate],
+        budget: usize,
+    ) -> sessionmunch_store::StoreResult<()> {
+        let ids = hits.iter().map(|(hit, _)| hit.id).collect();
+        let bodies = self.reader.page_bodies(ids).await?;
+        for ((hit, _), candidate) in hits.iter().zip(candidates) {
+            candidate.title = self.sanitizer.scrub(&candidate.title);
+            let text = bodies.get(&hit.id).unwrap_or(&hit.snippet);
+            // A card's summary says more in the budget than its opening facts.
+            let start = text
+                .find(sessionmunch_consolidate::AI_SUMMARY_HEADING)
+                .unwrap_or(0);
+            candidate.snippet = self.sanitizer.excerpt(&text[start..], budget);
+        }
+        Ok(())
     }
 
     /// Attach a reranker. Without one, `memory_query` keeps its
