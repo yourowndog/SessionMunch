@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+SessionMunch 0.3.0 fixes hook setup for anyone who installed only the binary, and
+stops several kinds of password and token from being stored in plain text.
+Live history now records the commands your agents run, with secrets removed.
+Gemini web chats can be imported, and live capture of them is experimental.
+
+Upgrade the server before its clients. Notes saved by earlier versions are not
+rewritten, so a secret that an older version stored stays until you remove it.
+
 ### Added
 
 - Added `import chats --provider gemini`, which imports Gemini chats from a Google Takeout `MyActivity.json` as searchable `gemini-chat` history. Update the hub before importing from an updated client. (#61)
