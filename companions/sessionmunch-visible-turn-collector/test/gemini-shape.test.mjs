@@ -59,6 +59,28 @@ for (const layout of ["angular", "react"]) {
     assert.equal(reply.text, "Run this:\nif x:\n    go()\none\ntwo\na\tb");
   });
 
+  test(`${layout}: a reply that gets its ID only as it finishes is still canonical`, async () => {
+    const page = await openPage(browser, url(layout));
+    await installCollector(page, P.gemini, "gemini", { provisional: true });
+    await drain(page, 20);
+    await page.evaluate(`exchange("${OLD}", "old", "old"); true`);
+    assert.deepEqual(await drain(page, 20), [], "history that loads late is not live");
+    await page.evaluate("setStop(true); window.live = exchange(null, 'q', '', true); true");
+    assert.deepEqual(await drain(page, 20), []);
+    await page.evaluate(`setId(live, "${NEW}"); setAnswer(live, "short"); settle(live); true`);
+    assert.deepEqual(brief(await drain(page, 20)), [["user", `r_${NEW}`, "q"], ["assistant", `r_${NEW}`, "short"]]);
+  });
+
+  test(`${layout}: citation markers and follow-up suggestions are not reply text`, async () => {
+    const page = await openPage(browser, url(layout));
+    await installCollector(page, P.gemini, "gemini", { provisional: true });
+    // Shape seen on a signed-in page on 2027-01-02.
+    await page.evaluate(`exchange("${OLD}", "q", ${JSON.stringify(
+      '<p>Hello<source-footnote><sup style="display:flex"></sup></source-footnote><span>. Bye.</span><source-inline-chip><div class="hide-from-message-actions"><button>Memory + 1</button></div></source-inline-chip></p><p>a</p><p><br></p><p>b</p><div><elicitations><div class="elicitations-container hide-from-message-actions"><div role="heading">Where next?</div><button>Do it</button></div></elicitations></div>')}); true`);
+    await drain(page, 20);
+    assert.equal((await drainProvisional(page))[1].text, "Hello. Bye.\na\n\nb");
+  });
+
   test(`${layout}: a page without usable IDs captures nothing canonical and says so`, async () => {
     const page = await openPage(browser, url(layout));
     await installCollector(page, P.gemini, "gemini");

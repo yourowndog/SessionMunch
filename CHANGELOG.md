@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed live capture of short Gemini replies, which were often left out of the importable lane because they finished before Gemini showed their ID. (#73)
+- Removed stray line breaks around citation markers, and suggested follow-up headings, from captured Gemini replies. (#73)
+
 ## [0.3.0] - 2027-01-02
 
 SessionMunch 0.3.0 fixes hook setup for anyone who installed only the binary, and
