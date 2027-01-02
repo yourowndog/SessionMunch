@@ -9,7 +9,8 @@
 use std::str::FromStr as _;
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params, params_from_iter};
 use sessionmunch_core::{
     NewObservation, NewSession, NewSessionEvent, ObservationId, ObservationKind, OwnerFilter,
     ProjectId, SessionEvent, SessionEventHit, SessionEventSearch, SessionId, SessionProvenance,
@@ -564,14 +565,35 @@ pub(crate) fn search_session_events(
         return Ok(Vec::new());
     }
     let limit = search.limit.clamp(1, 1000) as i64;
-    let (scope_ws, scope_proj) = match &search.scope {
-        Some((ws, proj)) => (Some(ws.as_bytes().to_vec()), Some(proj.as_bytes().to_vec())),
-        None => (None, None),
-    };
     let order = if search.newest_first {
         "session_events.created_at DESC, session_events.sequence DESC"
     } else {
         "session_events_fts.rank"
+    };
+    let (owner_mode, owner_key): (i64, Option<&str>) = match &search.owner {
+        None | Some(OwnerFilter::Any) => (0, None),
+        Some(OwnerFilter::User(key)) => (1, Some(key.as_str())),
+        Some(OwnerFilter::Unattributed) => (2, None),
+    };
+    let mut sql_params = vec![
+        Value::Text(fts_query),
+        Value::from(search.machine.clone()),
+        Value::from(search.harness.clone()),
+        Value::from(search.since_micros),
+        Value::from(search.until_micros),
+        Value::Integer(limit),
+        Value::Integer(owner_mode),
+        Value::from(owner_key.map(str::to_owned)),
+        Value::from(search.project.as_ref().map(|id| id.as_bytes().to_vec())),
+    ];
+    // Bare placeholders continue after the numbered ones, so this stays last.
+    let scope = if search.scopes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " AND {}",
+            crate::reader::in_scopes("sessions", &search.scopes, &mut sql_params)
+        )
     };
     let sql = format!(
         "SELECT session_events.session_id, \
@@ -599,62 +621,41 @@ pub(crate) fn search_session_events(
          LEFT JOIN workspaces ON workspaces.id = sessions.workspace_id \
          LEFT JOIN projects ON projects.id = sessions.project_id \
          WHERE session_events_fts MATCH ?1 \
-           AND (?2 IS NULL OR (sessions.workspace_id = ?2 AND sessions.project_id = ?3)) \
-           AND (?4 IS NULL OR COALESCE(json_extract(session_events.metadata_json, '$.machine'), \
-                sessions.machine_id) = ?4 COLLATE NOCASE) \
-           AND (?5 IS NULL OR sessions.agent_kind = ?5 COLLATE NOCASE) \
-           AND (?6 IS NULL OR session_events.created_at >= ?6) \
-           AND (?7 IS NULL OR session_events.created_at < ?7) \
-           AND (?9 = 0 OR sessions.actor_user IS NULL \
-                OR (?9 = 1 AND sessions.actor_user = ?10)) \
-           AND (?11 IS NULL OR sessions.project_id = ?11) \
+           AND (?2 IS NULL OR COALESCE(json_extract(session_events.metadata_json, '$.machine'), \
+                sessions.machine_id) = ?2 COLLATE NOCASE) \
+           AND (?3 IS NULL OR sessions.agent_kind = ?3 COLLATE NOCASE) \
+           AND (?4 IS NULL OR session_events.created_at >= ?4) \
+           AND (?5 IS NULL OR session_events.created_at < ?5) \
+           AND (?7 = 0 OR sessions.actor_user IS NULL \
+                OR (?7 = 1 AND sessions.actor_user = ?8)) \
+           AND (?9 IS NULL OR sessions.project_id = ?9){scope} \
          ORDER BY {order} \
-         LIMIT ?8"
+         LIMIT ?6"
     );
-    let (owner_mode, owner_key): (i64, Option<&str>) = match &search.owner {
-        None | Some(OwnerFilter::Any) => (0, None),
-        Some(OwnerFilter::User(key)) => (1, Some(key.as_str())),
-        Some(OwnerFilter::Unattributed) => (2, None),
-    };
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(
-        params![
-            fts_query,
-            scope_ws,
-            scope_proj,
-            search.machine,
-            search.harness,
-            search.since_micros,
-            search.until_micros,
-            limit,
-            owner_mode,
-            owner_key,
-            search.project.as_ref().map(|id| id.as_bytes().to_vec()),
-        ],
-        |row| {
-            Ok(RawHit {
-                session_id: row.get(0)?,
-                sequence: row.get(1)?,
-                event_id: row.get(2)?,
-                kind: row.get(3)?,
-                role: row.get(4)?,
-                content: row.get(5)?,
-                snippet: row.get(6)?,
-                rank: row.get(7)?,
-                occurred_at: row.get(8)?,
-                metadata_json: row.get(9)?,
-                source: row.get(10)?,
-                workspace_id: row.get(11)?,
-                project_id: row.get(12)?,
-                harness: row.get(13)?,
-                machine_id: row.get(14)?,
-                workspace: row.get(15)?,
-                project: row.get(16)?,
-                cwd: row.get(17)?,
-                created_at: row.get(18)?,
-            })
-        },
-    )?;
+    let rows = stmt.query_map(params_from_iter(sql_params.iter()), |row| {
+        Ok(RawHit {
+            session_id: row.get(0)?,
+            sequence: row.get(1)?,
+            event_id: row.get(2)?,
+            kind: row.get(3)?,
+            role: row.get(4)?,
+            content: row.get(5)?,
+            snippet: row.get(6)?,
+            rank: row.get(7)?,
+            occurred_at: row.get(8)?,
+            metadata_json: row.get(9)?,
+            source: row.get(10)?,
+            workspace_id: row.get(11)?,
+            project_id: row.get(12)?,
+            harness: row.get(13)?,
+            machine_id: row.get(14)?,
+            workspace: row.get(15)?,
+            project: row.get(16)?,
+            cwd: row.get(17)?,
+            created_at: row.get(18)?,
+        })
+    })?;
     let mut hits = Vec::new();
     for row in rows {
         let raw = row?;

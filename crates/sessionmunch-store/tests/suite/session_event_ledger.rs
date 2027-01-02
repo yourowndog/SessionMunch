@@ -839,3 +839,73 @@ async fn visible_turn_cursor_detects_purge_gap_and_owner() {
         vec!["e4", "e5"]
     );
 }
+
+#[tokio::test]
+async fn event_search_covers_exactly_the_requested_scopes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (ws, first) = scope(&store).await;
+    let mut projects = vec![first];
+    for name in ["second", "outside"] {
+        projects.push(
+            store
+                .writer
+                .get_or_create_project(ws, name, None)
+                .await
+                .unwrap(),
+        );
+    }
+    for (index, proj) in projects.iter().enumerate() {
+        let session = SessionId::new();
+        store
+            .writer
+            .begin_session_with_provenance(
+                new_session(ws, *proj, session),
+                SessionProvenance::default(),
+            )
+            .await
+            .unwrap();
+        // More words dilute the match, so project order is rank order.
+        let content = format!("moonpetal{}", " padding".repeat(index * 20));
+        store
+            .writer
+            .append_session_events(
+                session,
+                vec![event("e1", WorkstreamEventKind::Message, &content)],
+            )
+            .await
+            .unwrap();
+    }
+    let search = |scopes: Vec<_>, limit| {
+        let reader = store.reader.clone();
+        async move {
+            let hits = reader
+                .search_session_events_filtered(sessionmunch_core::SessionEventSearch {
+                    query: "moonpetal".into(),
+                    limit,
+                    scopes,
+                    // Every optional filter bound, so a shifted placeholder fails here.
+                    harness: Some("hermes".into()),
+                    since_micros: Some(0),
+                    until_micros: Some(i64::MAX),
+                    owner: Some(sessionmunch_core::OwnerFilter::User("user:alice".into())),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            hits.iter()
+                .map(|h| h.project_id.unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(search(Vec::new(), 10).await, projects);
+    assert_eq!(
+        search(vec![(ws, projects[1]), (ws, projects[0])], 10).await,
+        projects[..2]
+    );
+    assert_eq!(search(vec![(ws, projects[1])], 10).await, [projects[1]]);
+    assert_eq!(
+        search(vec![(ws, projects[1]), (ws, projects[0])], 1).await,
+        [projects[0]]
+    );
+}

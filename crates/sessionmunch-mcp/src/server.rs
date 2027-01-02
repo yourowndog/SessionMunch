@@ -3133,7 +3133,7 @@ impl SessionMunchServer {
                 .limit
                 .unwrap_or(SEARCH_EVENTS_DEFAULT_LIMIT)
                 .clamp(1, SEARCH_EVENTS_MAX_LIMIT),
-            scope,
+            scopes: scope.into_iter().collect(),
             project: None,
             machine: args.machine.filter(|value| !value.trim().is_empty()),
             harness: args.harness.filter(|value| !value.trim().is_empty()),
@@ -3182,11 +3182,6 @@ impl SessionMunchServer {
             sessionmunch_core::SessionId,
             sessionmunch_core::SessionEventHit,
         > = HashMap::new();
-        let scope_rounds: Vec<Option<(WorkspaceId, ProjectId)>> = if scopes.is_empty() {
-            vec![None]
-        } else {
-            scopes.iter().copied().map(Some).collect()
-        };
         let project_rounds: Vec<Option<ProjectId>> = global_filter
             .and_then(|filter| filter.project_ids.clone())
             .map(|values| values.into_iter().map(Some).collect())
@@ -3199,9 +3194,8 @@ impl SessionMunchServer {
             .and_then(|filter| filter.harness.clone())
             .map(|values| values.into_iter().map(Some).collect())
             .unwrap_or_else(|| vec![None]);
-        let rounds = scope_rounds
+        let rounds = project_rounds
             .len()
-            .saturating_mul(project_rounds.len())
             .saturating_mul(machine_rounds.len())
             .saturating_mul(harness_rounds.len());
         if rounds > 256 {
@@ -3210,43 +3204,43 @@ impl SessionMunchServer {
                 None,
             ));
         }
-        for scope in scope_rounds {
-            for project in &project_rounds {
-                for machine in &machine_rounds {
-                    for harness in &harness_rounds {
-                        let search = sessionmunch_core::SessionEventSearch {
-                            query: query.to_string(),
-                            limit: SESSION_EVIDENCE_FETCH_LIMIT,
-                            scope,
-                            project: *project,
-                            machine: machine.clone(),
-                            harness: harness.clone(),
-                            since_micros: global_filter.and_then(|filter| filter.since_us),
-                            until_micros: global_filter
-                                .and_then(|filter| filter.until_us)
-                                .or(until_micros),
-                            newest_first: false,
-                            owner: Some(owner.clone()),
-                        };
-                        let hits = self
-                            .reader
-                            .search_session_events_filtered(search)
-                            .await
-                            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-                        for hit in hits {
-                            match best_by_session.entry(hit.session_id) {
-                                std::collections::hash_map::Entry::Occupied(mut slot) => {
-                                    if hit.rank.total_cmp(&slot.get().rank).is_lt()
-                                        || (hit.rank.total_cmp(&slot.get().rank).is_eq()
-                                            && (hit.sequence, &hit.event_id)
-                                                < (slot.get().sequence, &slot.get().event_id))
-                                    {
-                                        slot.insert(hit);
-                                    }
-                                }
-                                std::collections::hash_map::Entry::Vacant(slot) => {
+        for project in &project_rounds {
+            for machine in &machine_rounds {
+                for harness in &harness_rounds {
+                    let search = sessionmunch_core::SessionEventSearch {
+                        query: query.to_string(),
+                        // One ranked list covers every scope, with room for
+                        // a chatty session not to crowd out the others.
+                        limit: SESSION_EVIDENCE_FETCH_LIMIT.saturating_mul(scopes.len().max(1)),
+                        scopes: scopes.to_vec(),
+                        project: *project,
+                        machine: machine.clone(),
+                        harness: harness.clone(),
+                        since_micros: global_filter.and_then(|filter| filter.since_us),
+                        until_micros: global_filter
+                            .and_then(|filter| filter.until_us)
+                            .or(until_micros),
+                        newest_first: false,
+                        owner: Some(owner.clone()),
+                    };
+                    let hits = self
+                        .reader
+                        .search_session_events_filtered(search)
+                        .await
+                        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                    for hit in hits {
+                        match best_by_session.entry(hit.session_id) {
+                            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                                if hit.rank.total_cmp(&slot.get().rank).is_lt()
+                                    || (hit.rank.total_cmp(&slot.get().rank).is_eq()
+                                        && (hit.sequence, &hit.event_id)
+                                            < (slot.get().sequence, &slot.get().event_id))
+                                {
                                     slot.insert(hit);
                                 }
+                            }
+                            std::collections::hash_map::Entry::Vacant(slot) => {
+                                slot.insert(hit);
                             }
                         }
                     }

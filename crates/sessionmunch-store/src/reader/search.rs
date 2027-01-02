@@ -195,9 +195,8 @@ impl ReaderPool {
             return Ok(Vec::new());
         }
         let candidates = self
-            .search_page_candidates_for_project(
-                workspace_id,
-                project_id,
+            .search_page_candidates_for_scopes(
+                &[(workspace_id, project_id)],
                 query,
                 authority_candidate_limit(limit),
                 expiry_cutoff_us,
@@ -767,10 +766,9 @@ impl ReaderPool {
         }
     }
 
-    pub(super) async fn search_page_candidates_for_project(
+    pub(super) async fn search_page_candidates_for_scopes(
         &self,
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
+        scopes: &[(WorkspaceId, ProjectId)],
         query: String,
         candidate_limit: usize,
         expiry_cutoff_us: Option<i64>,
@@ -780,8 +778,15 @@ impl ReaderPool {
             return Ok(Vec::new());
         }
         let cutoff = expiry_cutoff_us.unwrap_or_else(now_us);
+        let scopes = scopes.to_vec();
         self.with_conn(move |conn| {
             let kind_expr = page_kind_expr("pages.path", "pages.frontmatter_json");
+            let mut sql_params = vec![Value::Text(fts_query)];
+            let scope = in_scopes("pages", &scopes, &mut sql_params);
+            sql_params.push(Value::Integer(cutoff));
+            sql_params.push(Value::Integer(
+                i64::try_from(candidate_limit).unwrap_or(i64::MAX),
+            ));
             let sql = format!(
                 "SELECT pages.id, pages.path, pages.title, \
                         snippet(pages_fts, 1, '<mark>', '</mark>', '…', 24) AS snip, \
@@ -789,47 +794,36 @@ impl ReaderPool {
                         pages.frontmatter_json, {kind_expr} AS kind \
                  FROM pages_fts \
                  JOIN pages ON pages.rowid = pages_fts.rowid \
-                 WHERE pages_fts MATCH ?1 \
-                   AND pages.workspace_id = ?2 \
-                   AND pages.project_id = ?3 \
+                 WHERE pages_fts MATCH ? \
+                   AND {scope} \
                    AND pages.is_latest = 1{not_expired} \
                  ORDER BY pages_fts.rank \
-                 LIMIT ?4",
-                not_expired = not_expired("pages", "?5"),
+                 LIMIT ?",
+                not_expired = not_expired("pages", "?"),
             );
             let mut stmt = conn.prepare(&sql)?;
-            #[allow(clippy::cast_possible_wrap)]
-            let rows = stmt.query_map(
-                params![
-                    fts_query,
-                    workspace_id.as_bytes(),
-                    project_id.as_bytes(),
-                    candidate_limit as i64,
-                    cutoff
-                ],
-                |row| {
-                    let id_bytes: Vec<u8> = row.get(0)?;
-                    let path: String = row.get(1)?;
-                    let title: String = row.get(2)?;
-                    let snippet: String = row.get(3)?;
-                    let rank: f64 = row.get(4)?;
-                    let tier: String = row.get(5)?;
-                    let pinned = row.get::<_, i64>(6)? != 0;
-                    let frontmatter_json: String = row.get(7)?;
-                    let kind: String = row.get(8)?;
-                    Ok((
-                        id_bytes,
-                        path,
-                        title,
-                        snippet,
-                        rank,
-                        tier,
-                        pinned,
-                        frontmatter_json,
-                        kind,
-                    ))
-                },
-            )?;
+            let rows = stmt.query_map(params_from_iter(sql_params.iter()), |row| {
+                let id_bytes: Vec<u8> = row.get(0)?;
+                let path: String = row.get(1)?;
+                let title: String = row.get(2)?;
+                let snippet: String = row.get(3)?;
+                let rank: f64 = row.get(4)?;
+                let tier: String = row.get(5)?;
+                let pinned = row.get::<_, i64>(6)? != 0;
+                let frontmatter_json: String = row.get(7)?;
+                let kind: String = row.get(8)?;
+                Ok((
+                    id_bytes,
+                    path,
+                    title,
+                    snippet,
+                    rank,
+                    tier,
+                    pinned,
+                    frontmatter_json,
+                    kind,
+                ))
+            })?;
 
             let mut candidates = Vec::new();
             for row in rows {
@@ -857,7 +851,7 @@ impl ReaderPool {
     /// whose ingestion windows contain `as_of_us` (issue #656).
     /// BM25 uses the current index's statistics, not a snapshot at T.
     /// Same candidate shape as
-    /// [`Self::search_page_candidates_for_project`], but the corpus is
+    /// [`Self::search_page_candidates_for_scopes`], but the corpus is
     /// versions alive at `T` instead of latest versions. TTL expiry is
     /// evaluated at `T`: a page already expired then was already hidden
     /// from search then.

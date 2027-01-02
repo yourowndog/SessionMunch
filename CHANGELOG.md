@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed slow `memory_query` searches over several `scopes`. Every project repeated a scan of the whole text index; all of them are now searched in one pass, about 15 times faster with 22 projects in a benchmark. (#75)
 - Fixed live capture of short Gemini replies, which were often left out of the importable lane because they finished before Gemini showed their ID. (#73)
 - Removed stray line breaks around citation markers, and suggested follow-up headings, from captured Gemini replies. (#73)
 
