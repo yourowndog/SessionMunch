@@ -69,9 +69,12 @@ globalThis.__sessionmunchProfiles = {
     },
     // Labels, icons and controls drawn inside a message are not its text.
     textSkipSelector: "button, mat-icon, model-thoughts, .cdk-visually-hidden, .code-block-decoration, .hide-from-message-actions, [data-hide-from-message-actions], [data-suppress-highlight-to-ask]",
-    // History has no time and may also come from a Takeout import, so only an
-    // exchange seen while it streams is canonical.
+    // History has no time and may also come from a Takeout import, so an
+    // exchange is canonical only if it was seen while it streamed, or if the
+    // host says that it appeared after the chat was first seen.
     livePairOnly: true,
+    // The provisional lane stays complete for its readers.
+    mirrorProvisional: true,
     messageIdResolver(element, role) {
       const ID = /^r_[0-9a-f]{16}$/;
       const only = (values) => {

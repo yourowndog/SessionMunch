@@ -135,11 +135,19 @@ on each reply. The prompt has no ID of its own.
 - A message is identified by chat ID, exchange ID and role. A prompt takes the
   ID of the reply directly after it, never a later one. Conflicting or missing
   IDs leave the turn provisional.
-- Only an exchange seen while it streams is canonical (`livePairOnly`).
-  History already on the page has no time and may also come from a Takeout
-  import, so it stays provisional. This includes the first exchange of a new
-  chat, which happens before the chat can be enrolled, and an old reply
-  regenerated under the same ID after a page reload.
+- An exchange is canonical if it was seen while it streamed, or if it appeared
+  after the chat was first seen. That covers messages written on a phone. The
+  page lists its finished exchange IDs, and the host says which ones are new.
+- What a chat already held on its first visit is its history. It has no time and
+  may also come from a Takeout import, so it stays provisional. Older messages
+  that load later, above the known ones, are history too.
+- For a chat you follow from its beginning, `capture-host enroll --provider
+  gemini --from-start` stores the messages already in it as well. Leave it out
+  for a chat that you import from Takeout, or they are stored twice.
+- With `--provisional`, the provisional lane also keeps a copy of every stored
+  message, so its readers see the whole chat.
+- An old reply regenerated under the same ID while no capturing browser shows it
+  is missed.
 - A background tab pauses Gemini's rendering. A reply that arrives there is
   recorded once the tab is shown.
 - New text under the same exchange ID is a new revision. A new exchange ID is a

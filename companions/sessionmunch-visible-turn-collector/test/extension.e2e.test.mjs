@@ -278,10 +278,17 @@ for (const layout of ["angular", "react"]) {
       assert.deepEqual(read().map((r) => [r.role, r.message_id, r.text]), [
         ["user", "r_00000000000000bb", "fresh question"], ["assistant", "r_00000000000000bb", "fresh answer"],
       ]);
+      // Written elsewhere (a phone) and only ever seen finished, after the first visit.
+      await new Promise((r) => setTimeout(r, 2500));
+      await inMainWorld(`exchange("00000000000000cc", "phone question", "phone answer")`);
+      for (const until = Date.now() + 15000; read().length < 4 && Date.now() < until;) await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(read().slice(2).map((r) => [r.role, r.message_id, r.text]), [
+        ["user", "r_00000000000000cc", "phone question"], ["assistant", "r_00000000000000cc", "phone answer"],
+      ]);
       const out = spawnSync(BIN, ["import", "chats", "--provider", "gemini", "--format", "observed", "--account", "test",
         "--workspace", "w", "--project", "p", "--dry-run", "--json", lane], { env, encoding: "utf8" });
       const [report] = JSON.parse(out.stdout).harnesses;
-      assert.deepEqual([report.harness, report.sessions_found, report.events_queued, report.losses], ["gemini-chat", 1, 2, []]);
+      assert.deepEqual([report.harness, report.sessions_found, report.events_queued, report.losses], ["gemini-chat", 1, 4, []]);
     } finally {
       await browser.close();
       server.close();

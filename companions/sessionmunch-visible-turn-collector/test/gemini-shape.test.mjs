@@ -36,7 +36,7 @@ for (const layout of ["angular", "react"]) {
     assert.ok(fresh.every((r) => r.conversation_id === CHAT && !("occurred_at" in r)));
     await page.evaluate("document.body.dataset.touch = 1");
     assert.deepEqual(await drain(page, 20), [], "a shared exchange ID does not re-emit either role");
-    assert.deepEqual(await drainProvisional(page), []);
+    assert.deepEqual((await drainProvisional(page)).map((r) => r.text), ["fresh question", "fresh answer"], "the provisional lane stays complete");
 
     // Same exchange ID with a new reply: one revision. New ID: a new message.
     await page.evaluate(`resume(live); setAnswer(live, "<p>second try</p>"); settle(live); true`);
@@ -69,6 +69,23 @@ for (const layout of ["angular", "react"]) {
     assert.deepEqual(await drain(page, 20), []);
     await page.evaluate(`setId(live, "${NEW}"); setAnswer(live, "short"); settle(live); true`);
     assert.deepEqual(brief(await drain(page, 20)), [["user", `r_${NEW}`, "q"], ["assistant", `r_${NEW}`, "short"]]);
+  });
+
+  test(`${layout}: finished history is listed once it settles, and stored when the host calls it new`, async () => {
+    const page = await openPage(browser, url(layout));
+    await installCollector(page, P.gemini, "gemini", { provisional: true, historySettleMs: 50 });
+    const list = async () => { await page.evaluate("globalThis.__smCollector.history()"); await new Promise((r) => setTimeout(r, 80)); return page.evaluate("globalThis.__smCollector.history()"); };
+    await page.evaluate(`exchange("${OLD}", "old", "old"); exchange("${NEW}", "phone question", "phone answer"); window.live = exchange("${NEXT}", "q", "x", true); true`);
+    await drain(page, 20);
+    await drainProvisional(page);
+    assert.equal(await list(), null, "nothing while a reply streams");
+    await page.evaluate("settle(live)");
+    await drain(page, 20);
+    await page.evaluate("globalThis.__smCollector.accept(null)");
+    assert.deepEqual(await list(), [`r_${OLD}`, `r_${NEW}`, `r_${NEXT}`]);
+    assert.equal(await list(), null, "asked once per list");
+    await page.evaluate(`globalThis.__smCollector.accept(["r_${NEW}"])`);
+    assert.deepEqual(brief(await drain(page, 20)), [["user", `r_${NEW}`, "phone question"], ["assistant", `r_${NEW}`, "phone answer"]]);
   });
 
   test(`${layout}: citation markers and follow-up suggestions are not reply text`, async () => {
