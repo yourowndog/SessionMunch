@@ -336,6 +336,9 @@ pub struct CaptureHostEnrollArgs {
     /// Explicitly allow quarantined provisional capture for this conversation (turns without a native message ID, and history already on the page).
     #[arg(long, default_value_t = false)]
     pub provisional: bool,
+    /// Gemini only: also store the messages already in this chat. Leave it out for a chat you import from Google Takeout, or they are stored twice.
+    #[arg(long, default_value_t = false)]
+    pub from_start: bool,
 }
 
 /// Arguments for `capture-host reconcile`.

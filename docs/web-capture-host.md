@@ -25,6 +25,7 @@ provisional lane: <data>/capture-host/provisional/provisional-<provider>.ndjson
   - It requires a native conversation UUID, a native message UUID, role user/assistant and `final: true`. Gemini uses its own IDs instead: the case-sensitive chat ID from the URL and the exchange ID `r_<16 hex>`, which identifies a message together with its role.
   - A turn without a message UUID gets NACK `identity_required`. The host never invents IDs and never silently moves the turn to another lane.
   - Records are re-scrubbed by the importer. Scrub is idempotent on its own output (tested), so the event IDs equal the export path's.
+- **Gemini history.** Gemini pages show no message times. The first exchange list received for a chat is written to `history/history-gemini.ndjson` and never stored as messages. Later lists are answered with the exchanges that are new since then and not stored yet. An unknown exchange above every known one is older history, not a new message.
 - **Provisional lane.** For surfaces without native message IDs (currently both ChatGPT and Claude web).
   - The observation ID is a random UUID minted in the page per observed element, never ordinal or text-derived.
   - `session_epoch` changes on every page load. `supersedes` links an edit to the earlier observation of the same element.
@@ -41,7 +42,7 @@ provisional lane: <data>/capture-host/provisional/provisional-<provider>.ndjson
 
 ## Message protocol (`sessionmunch.capture-host.v1`)
 
-Each frame is a 4-byte native-endian length followed by UTF-8 JSON, at most 1 MiB. Inbound messages are `hello`, `turn` and `provisional`, each with a monotonic `seq`. Outbound messages are `ready`, `ack {seq, lane}` and `nack {seq, reason}`.
+Each frame is a 4-byte native-endian length followed by UTF-8 JSON, at most 1 MiB. Inbound messages are `hello`, `turn`, `provisional` and `history {seq, provider, conversation_id, exchange_ids}`, each with a monotonic `seq`. Outbound messages are `ready`, `ack {seq, lane}`, `history {seq, new}` and `nack {seq, reason}`.
 
 Records use `deny_unknown_fields`. Error replies never echo content.
 

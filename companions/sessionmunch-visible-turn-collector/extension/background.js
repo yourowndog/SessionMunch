@@ -76,6 +76,17 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     reply({ stopped, stats: transport.stats() });
     return false;
   }
+  if (message.type === "history") {
+    const key = convKey(message.provider, message.conversationId);
+    if (stopped !== null || message.provider !== "gemini" || !Array.isArray(message.exchangeIds) ||
+        !verifiedConversations.get(key)?.enrolled) {
+      reply({ fresh: null });
+      return false;
+    }
+    transport.history(message.provider, message.conversationId, message.exchangeIds)
+      .then((fresh) => reply({ fresh }));
+    return true;
+  }
   if (message.type === "page_shape") {
     const title = Object.hasOwn(SHAPES, message.shape) ? SHAPES[message.shape] : "";
     pageShape = title ? message.shape : "ok";

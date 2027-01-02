@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Live capture now also stores Gemini messages that appear in an enrolled chat after its first visit, such as ones written on a phone. Before, only replies seen while they streamed were stored. (#74)
+- Added `capture-host enroll --from-start` for Gemini, which also stores the messages already in a chat. (#74)
+
+### Changed
+
+- With `--provisional`, the provisional lane now keeps a copy of every stored Gemini message. Update the capture host together with the extension. (#74)
+
 ### Fixed
 
 - Fixed live capture of short Gemini replies, which were often left out of the importable lane because they finished before Gemini showed their ID. (#73)

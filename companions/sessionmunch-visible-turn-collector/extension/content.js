@@ -73,14 +73,7 @@
     activeCollector = collector;
     activeKey = `${target.provider}:${target.conversationId}`;
     activeProvisional = Boolean(provisional);
-    drainTimer = setInterval(() => {
-      const current = parseTarget();
-      if (!current || current.provider !== target.provider ||
-          current.conversationId !== target.conversationId || collector.stopped()) {
-        stopActive();
-        return;
-      }
-      if (target.provider === "gemini") checkShape(collector);
+    const flush = () => {
       const canonical = collector.drain();
       const provisionalBatch = collector.drainProvisional();
       if (canonical.length === 0 && provisionalBatch.length === 0) return;
@@ -93,6 +86,29 @@
           }
         },
       );
+    };
+    drainTimer = setInterval(() => {
+      const current = parseTarget();
+      if (!current || current.provider !== target.provider ||
+          current.conversationId !== target.conversationId || collector.stopped()) {
+        stopActive();
+        return;
+      }
+      if (target.provider === "gemini") {
+        checkShape(collector);
+        const exchangeIds = collector.history();
+        if (exchangeIds) {
+          chrome.runtime.sendMessage(
+            { type: "history", provider: target.provider, conversationId: target.conversationId, exchangeIds },
+            (reply) => {
+              collector.accept(chrome.runtime.lastError || !reply ? null : reply.fresh);
+              // The page may be closed soon after it is read.
+              if (activeCollector === collector) flush();
+            },
+          );
+        }
+      }
+      flush();
     }, 500);
   }
 

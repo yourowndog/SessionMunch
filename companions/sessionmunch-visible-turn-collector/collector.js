@@ -36,6 +36,9 @@
     }
     const surface = (options && options.surface) || "web";
     const provisionalEnabled = Boolean(options && options.provisional);
+    // A page's history must hold still this long before it is listed.
+    const historySettleMs = options && Number.isFinite(options.historySettleMs) ? options.historySettleMs : 1000;
+    const HISTORY_RETRY_MS = 30000;
     const maxWaitMs = options && Number.isFinite(options.maxWaitMs) ? options.maxWaitMs : 1000;
     const settleMs = options && Number.isFinite(options.settleMs) ? options.settleMs : 250;
     const newUuid = (options && options.uuid) || (() => global.crypto.randomUUID());
@@ -62,6 +65,7 @@
         epoch: newUuid(),
         lastCanonical: new Map(),
         seenNative: new Set(), liveUser: null, liveFresh: new Set(), streamed: false, initialized: false,
+        history: { list: "", since: 0, asked: null, retryAt: 0 },
         elements: new WeakMap(),
         seen: {
           no_conversation_id: new WeakSet(),
@@ -282,9 +286,10 @@
           if (occurred) record.occurred_at = occurred;
           pending.push(record);
           counts.emitted += 1;
-          return;
+          if (!profile.mirrorProvisional) return;
+        } else {
+          countOnce("no_message_id", element);
         }
-        countOnce("no_message_id", element);
         if (!provisionalEnabled) return;
         const prior = state.elements.get(element);
         if (prior && prior.text === text) return;
@@ -314,9 +319,15 @@
     let started = false;
     let timer = null;
     let waitingSince = null;
+    // Some changes, such as a tab becoming visible, mutate nothing.
+    const rescanMs = options && Number.isFinite(options.rescanMs) ? options.rescanMs : 5000;
+    let rescanTimer = null;
     // Debounced, but a long unbroken stream still gets a scan every maxWaitMs:
     // live-only profiles must see an exchange while it streams.
     function schedule() {
+      // A reply can start and end between two scans.
+      if (profile.livePairOnly && state.initialized && profile.globalStreamingSelector &&
+          global.document.querySelector(profile.globalStreamingSelector)) state.streamed = true;
       const now = Date.now();
       if (waitingSince === null) waitingSince = now;
       if (timer !== null) global.clearTimeout(timer);
@@ -331,20 +342,54 @@
       if (found.length === 0) return "no_turns";
       return found.some(({ element, role }) => nativeId(element, role)) ? "ok" : "no_ids";
     }
+    // Finished exchanges in page order, once per settled list; null otherwise.
+    // The caller passes the host's answer to accept().
+    function history() {
+      const conversation = conversationId();
+      if (!conversation || conversation !== state.conversation) return null;
+      if (global.document.querySelector(profile.globalStreamingSelector)) return null;
+      const ids = [];
+      for (const { element, role } of turns()) {
+        const id = role === "assistant" && finality(element, role) === "final" ? nativeId(element, role) : null;
+        if (id && !ids.includes(id)) ids.push(id);
+      }
+      const list = ids.join();
+      const h = state.history;
+      const now = Date.now();
+      if (list !== h.list) { h.list = list; h.since = now; h.retryAt = 0; }
+      if (!list || list === h.asked || now - h.since < historySettleMs || now < h.retryAt) return null;
+      h.asked = list;
+      return ids;
+    }
+    function accept(ids) {
+      if (!Array.isArray(ids)) {
+        // No answer: ask again later.
+        state.history.asked = null;
+        state.history.retryAt = Date.now() + HISTORY_RETRY_MS;
+        return;
+      }
+      for (const id of ids) state.liveFresh.add(id);
+      if (ids.length > 0) scan();
+    }
     function stop() {
       if (observer) observer.disconnect();
       observer = null;
       if (timer !== null) global.clearTimeout(timer);
       timer = null;
       waitingSince = null;
+      if (rescanTimer !== null) global.clearInterval(rescanTimer);
+      rescanTimer = null;
     }
     return {
       scan,
       shape,
+      history,
+      accept,
       start() {
         started = true;
         observer = new global.MutationObserver(schedule);
         observer.observe(global.document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+        if (rescanMs > 0) rescanTimer = global.setInterval(scan, rescanMs);
         scan();
       },
       stop,

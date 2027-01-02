@@ -24,11 +24,32 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
   let pendingBytes = 0;
   const pending = new Map(); // seq -> { type, record, bytes }
   const pendingChecks = new Map(); // seq -> { provider, conversationId, resolve, timer }
+  const pendingHistory = new Map(); // seq -> { provider, conversationId, exchangeIds, resolve, timer }
   const stats = { acked: 0, rejected: {}, sent: 0, reconnects: 0 };
+
+  // `ids` is null when the host gave no answer, so the page may ask again.
+  function answerHistory(s, ids) {
+    const ask = pendingHistory.get(s);
+    if (!ask) return false;
+    clearTimeout(ask.timer);
+    pendingHistory.delete(s);
+    ask.resolve(ids);
+    return true;
+  }
+
+  function sendHistory(s) {
+    const ask = pendingHistory.get(s);
+    if (!ask || !port || !ready) return;
+    port.postMessage({
+      type: "history", seq: s, provider: ask.provider,
+      conversation_id: ask.conversationId, exchange_ids: ask.exchangeIds,
+    });
+  }
 
   function stop(reason) {
     if (stopReason === null) {
       stopReason = reason;
+      for (const s of [...pendingHistory.keys()]) answerHistory(s, null);
       for (const [s, check] of pendingChecks) {
         clearTimeout(check.timer);
         pendingChecks.delete(s);
@@ -57,6 +78,7 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
   }
 
   function flush() {
+    for (const s of pendingHistory.keys()) sendHistory(s);
     for (const s of [...pendingChecks.keys()].sort((a, b) => a - b)) sendCheck(s);
     for (const s of [...pending.keys()].sort((a, b) => a - b)) send(s);
   }
@@ -76,6 +98,8 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
           stopped: stopReason,
         });
       }
+    } else if (message.type === "history") {
+      answerHistory(message.seq, Array.isArray(message.new) ? message.new : null);
     } else if (message.type === "ack") {
       const entry = pending.get(message.seq);
       if (entry) {
@@ -84,6 +108,7 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
         stats.acked += 1;
       }
     } else if (message.type === "nack") {
+      if (answerHistory(message.seq, null)) return;
       const check = pendingChecks.get(message.seq);
       if (check) {
         clearTimeout(check.timer);
@@ -114,6 +139,7 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
       if (port === opened) {
         port = null;
         ready = false;
+        for (const s of [...pendingHistory.keys()]) answerHistory(s, null);
         for (const [s, check] of pendingChecks) {
           clearTimeout(check.timer);
           pendingChecks.delete(s);
@@ -140,6 +166,18 @@ export function createTransport({ connect, maxPending = 500, maxBytes = 4 * 1024
         pendingChecks.set(s, { provider, conversationId, resolve, timer });
         ensurePort();
         sendCheck(s);
+      });
+    },
+    /** Which of a page's finished exchanges are new to the host; null if unknown. */
+    history(provider, conversationId, exchangeIds, timeoutMs = 3000) {
+      if (stopReason !== null) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        seq += 1;
+        const s = seq;
+        const timer = setTimeout(() => answerHistory(s, null), timeoutMs);
+        pendingHistory.set(s, { provider, conversationId, exchangeIds, resolve, timer });
+        ensurePort();
+        sendHistory(s);
       });
     },
     enqueue(type, record) {

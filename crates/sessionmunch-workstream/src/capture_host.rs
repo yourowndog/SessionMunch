@@ -149,6 +149,18 @@ pub enum Inbound {
         /// Native conversation UUID.
         conversation_id: String,
     },
+    /// Content-free list of the finished Gemini exchanges on a page. Gemini
+    /// history has no time, so the host answers which ones are new.
+    History {
+        /// Sender sequence, echoed in the reply.
+        seq: u64,
+        /// `gemini`.
+        provider: String,
+        /// Native conversation ID.
+        conversation_id: String,
+        /// Exchange IDs in page order.
+        exchange_ids: Vec<String>,
+    },
     /// Content-free notice that the browser lost `lost_count` observations
     /// (never text); recorded durably in the gap lane.
     VolatileGap {
@@ -193,6 +205,14 @@ pub enum Outbound {
         /// Whether provisional capture is explicitly opted in for this conversation.
         provisional: bool,
     },
+    /// Answer to [`Inbound::History`].
+    History {
+        /// Echoed sequence.
+        seq: u64,
+        /// Exchanges that appeared after the chat was first seen and are not
+        /// stored yet.
+        new: Vec<String>,
+    },
     /// Nothing was written. `reason` is a fixed code, never content.
     Nack {
         /// Echoed sequence (0 when unparseable).
@@ -200,6 +220,22 @@ pub enum Outbound {
         /// Fixed reason code.
         reason: String,
     },
+}
+
+/// Exchanges of one chat that are never stored, because they were there before
+/// capture began. The first line for a chat marks the chat as seen.
+#[derive(Serialize, Deserialize)]
+struct HistoryLine {
+    conversation_id: String,
+    exchange_ids: Vec<String>,
+}
+
+/// The identity part of a stored canonical line.
+#[derive(Deserialize)]
+struct StoredTurn {
+    conversation_id: String,
+    message_id: String,
+    role: String,
 }
 
 #[derive(Serialize)]
@@ -403,7 +439,9 @@ mod private_fs {
 
 use private_fs::{create_new_private, ensure_private_dir, open_append, private_file_len, sync_dir};
 
-const LANES: [&str; 3] = ["canonical", "provisional", "gaps"];
+const LANES: [&str; 4] = ["canonical", "provisional", "gaps", "history"];
+/// Most exchange IDs accepted in one history message.
+const MAX_HISTORY_IDS: usize = 5000;
 
 fn surface_ok(surface: Option<&str>) -> bool {
     surface.is_none_or(|s| matches!(s, "web" | "desktop" | "mobile"))
@@ -520,6 +558,30 @@ pub fn enroll_with_provisional(
     sync_dir(root)
 }
 
+/// Enroll a Gemini chat whose messages so far should be stored too, instead of
+/// being treated as history. Has no effect on the history of a chat that the
+/// capture host has already seen.
+///
+/// # Errors
+/// Fails on an invalid provider/ID or I/O error.
+pub fn enroll_from_start(root: &Path, provider: &str, conversation_id: &str) -> Result<()> {
+    if provider != "gemini" {
+        bail!("only a Gemini chat can be enrolled from its start");
+    }
+    enroll(root, provider, conversation_id)?;
+    let host = CaptureHost::open(root, Sanitizer::default(), u64::MAX)?;
+    let seen = host.lane_lines::<HistoryLine>("history", provider)?;
+    if seen.iter().any(|l| l.conversation_id == conversation_id) {
+        return Ok(());
+    }
+    let line = serde_json::to_vec(&HistoryLine {
+        conversation_id: conversation_id.to_owned(),
+        exchange_ids: Vec::new(),
+    })?;
+    host.append_durable("history", provider, &line)?;
+    Ok(())
+}
+
 impl CaptureHost {
     /// Open the store under `root` (created 0700 if missing).
     ///
@@ -551,6 +613,7 @@ impl CaptureHost {
         let name = match lane {
             "canonical" => "observed",
             "gaps" => "gaps",
+            "history" => "history",
             _ => "provisional",
         };
         self.root
@@ -627,6 +690,12 @@ impl CaptureHost {
                 provider,
                 conversation_id,
             } if self.greeted => self.check_enrollment(seq, &provider, &conversation_id),
+            Inbound::History {
+                seq,
+                provider,
+                conversation_id,
+                exchange_ids,
+            } if self.greeted => self.history(seq, &provider, &conversation_id, exchange_ids),
             Inbound::VolatileGap {
                 seq,
                 provider,
@@ -645,6 +714,7 @@ impl CaptureHost {
             Inbound::Turn { seq, .. }
             | Inbound::Provisional { seq, .. }
             | Inbound::CheckEnrollment { seq, .. }
+            | Inbound::History { seq, .. }
             | Inbound::VolatileGap { seq, .. } => Self::nack(seq, "no_hello"),
         }
     }
@@ -670,6 +740,92 @@ impl CaptureHost {
             enrolled,
             provisional,
         }
+    }
+
+    /// Lines of a lane file, empty when it does not exist yet.
+    fn lane_lines<T: serde::de::DeserializeOwned>(
+        &self,
+        lane: &str,
+        provider: &str,
+    ) -> Result<Vec<T>> {
+        let path = self.lane_file(lane, provider);
+        if private_file_len(&path)?.is_none() {
+            return Ok(Vec::new());
+        }
+        // A torn last line is a write that was never acknowledged.
+        Ok(fs::read(&path)?
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect())
+    }
+
+    /// Which of a page's finished exchanges are new since the chat was first
+    /// seen. The first list of a chat becomes its history and is never stored.
+    /// Later, an unknown exchange above every known one is older history that
+    /// the page loaded on demand; any other unknown exchange is new.
+    fn history(
+        &mut self,
+        seq: u64,
+        provider: &str,
+        conversation_id: &str,
+        exchange_ids: Vec<String>,
+    ) -> Outbound {
+        let conversation = conversation_id_for_provider(provider, conversation_id);
+        let (Some(conversation), "gemini") = (conversation, provider) else {
+            return Self::nack(seq, "invalid");
+        };
+        if exchange_ids.is_empty()
+            || exchange_ids.len() > MAX_HISTORY_IDS
+            || exchange_ids
+                .iter()
+                .any(|id| message_id_for_provider(provider, id).is_none())
+        {
+            return Self::nack(seq, "invalid");
+        }
+        if !self.is_enrolled(provider, &conversation) {
+            return Self::nack(seq, "not_enrolled");
+        }
+        let (Ok(seen), Ok(stored)) = (
+            self.lane_lines::<HistoryLine>("history", provider),
+            self.lane_lines::<StoredTurn>("canonical", provider),
+        ) else {
+            return Self::nack(seq, "storage");
+        };
+        let mut first_visit = true;
+        let mut known = HashSet::new();
+        for line in seen {
+            if line.conversation_id == conversation {
+                first_visit = false;
+                known.extend(line.exchange_ids);
+            }
+        }
+        known.extend(
+            stored
+                .into_iter()
+                .filter(|t| t.conversation_id == conversation && t.role == "assistant")
+                .map(|t| t.message_id),
+        );
+        let older = if first_visit {
+            exchange_ids.len()
+        } else {
+            exchange_ids
+                .iter()
+                .position(|id| known.contains(id))
+                .unwrap_or(0)
+        };
+        let mut new = exchange_ids;
+        let old: Vec<String> = new.drain(..older).collect();
+        new.retain(|id| !known.contains(id));
+        if !old.is_empty() {
+            let line = serde_json::to_vec(&HistoryLine {
+                conversation_id: conversation,
+                exchange_ids: old,
+            });
+            if let refused @ Outbound::Nack { .. } = self.write(seq, "history", provider, line) {
+                return refused;
+            }
+        }
+        Outbound::History { seq, new }
     }
 
     fn canonical(&mut self, seq: u64, r: &RawObservedTurn) -> Outbound {
@@ -1494,6 +1650,55 @@ mod tests {
         assert!(conversation_id_for_provider("claude", "AbC_123").is_none());
         assert!(conversation_id_for_provider("chatgpt", "AbC_123").is_none());
         assert!(conversation_id_for_provider("unknown", CONV).is_none());
+    }
+    #[test]
+    fn gemini_history_is_what_was_there_first_and_the_rest_is_new() {
+        let root = std::env::temp_dir().join(format!("sm-gemini-{}", Uuid::new_v4()));
+        enroll(&root, "gemini", "old").unwrap();
+        enroll_from_start(&root, "gemini", "fresh").unwrap();
+        let open = || {
+            let mut h = CaptureHost::open(&root, Sanitizer::default(), 1 << 20).unwrap();
+            let hello = json!({"type":"hello","protocol":CAPTURE_PROTOCOL});
+            h.handle_frame(hello.to_string().as_bytes());
+            h
+        };
+        let ids = |n: &[u8]| n.iter().map(|n| format!("r_{n:016x}")).collect::<Vec<_>>();
+        let ask = |h: &mut CaptureHost, chat: &str, n: &[u8]| {
+            let frame = json!({"type":"history","seq":1,"provider":"gemini",
+                "conversation_id":chat,"exchange_ids":ids(n)});
+            h.handle_frame(frame.to_string().as_bytes())
+        };
+        let new = |n: &[u8]| Outbound::History {
+            seq: 1,
+            new: ids(n),
+        };
+        let mut h = open();
+        assert_eq!(ask(&mut h, "old", &[4, 5]), new(&[]), "first visit");
+        // State survives a new host process; a new exchange stays new until stored.
+        let mut h = open();
+        assert_eq!(ask(&mut h, "old", &[4, 5, 6]), new(&[6]));
+        for role in ["user", "assistant"] {
+            assert_eq!(ask(&mut h, "old", &[5, 6]), new(&[6]), "before {role}");
+            let frame = json!({"type":"turn","seq":2,"record":{"provider":"gemini",
+                "conversation_id":"old","message_id":ids(&[6])[0],"role":role,"text":"t","final":true}});
+            assert!(matches!(
+                h.handle_frame(frame.to_string().as_bytes()),
+                Outbound::Ack { .. }
+            ));
+        }
+        assert_eq!(ask(&mut h, "old", &[5, 6]), new(&[]));
+        // Older history loaded by scrolling is not new, and is remembered.
+        assert_eq!(ask(&mut h, "old", &[2, 3, 4, 5, 6, 7]), new(&[7]));
+        assert_eq!(ask(&mut h, "old", &[2, 3]), new(&[]));
+        // A chat enrolled from its start has no history.
+        assert_eq!(ask(&mut h, "fresh", &[1, 2]), new(&[1, 2]));
+        // Refusals.
+        assert_eq!(
+            ask(&mut h, "unenrolled", &[1]),
+            CaptureHost::nack(1, "not_enrolled")
+        );
+        assert_eq!(ask(&mut h, "old", &[]), CaptureHost::nack(1, "invalid"));
+        fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn gemini_turns_need_an_exchange_id_and_both_roles_are_kept() {
