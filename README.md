@@ -6,7 +6,7 @@
 
 **Pick up in Codex where you left off in Claude Code.**
 
-[**Download v0.2.1**](https://github.com/yourowndog/SessionMunch/releases/tag/v0.2.1) · Linux, macOS and Windows · Experimental · [What changed since v0.1.0](#whats-new-in-v021)
+[**Download v0.3.0**](https://github.com/yourowndog/SessionMunch/releases/tag/v0.3.0) · Linux, macOS and Windows · Experimental · [What changed](#whats-new-in-v030)
 
 A new agent can read your diff. What it can't see is the hour you spent ruling out the obvious fix.
 
@@ -36,20 +36,20 @@ SessionMunch started from Fabio Akita's [ai-memory](https://github.com/akitaonra
 
 It also changed passage search to drop outdated notes before ranking. See [how we test retrieval](#how-we-test-retrieval) and the full [acknowledgements](docs/acknowledgements.md).
 
-## What's new in v0.2.1
+## What's new in v0.3.0
 
-Suppose you tried one fix on Monday and replaced it on Tuesday. Passage search used to return both versions of the same note. It now excludes superseded, retired and expired pages before choosing the top results. This works on existing data without reindexing. An old decision on a separate page can still appear.
+- **Setup works from a plain download.** `install-hooks` used to fail unless you also had the hook scripts. They are now inside the binary.
+- **Fewer secrets on disk.** Passwords in JSON, `curl` and `mysql` commands, and tokens for npm, PyPI, GitLab, Docker, Hugging Face and SendGrid are now removed before anything is stored. Notes saved by older versions are not rewritten.
+- **History that says what ran.** Live capture records the tool's name and the command, with secrets removed first. Repositories that set `ignore_paths` keep the old, shorter record. [See what is stored](docs/privacy-security.md).
+- **Gemini web chats.** Import them from a Google Takeout export, or capture them live with the browser extension. Live capture is experimental and has only been tested on sample pages so far.
+- **Better search across projects.** Results from several projects are ranked together, so one project's weak match no longer ties with another's best.
+- **No more stuck server.** Some long pages could stop all saving until a restart. That is fixed.
 
-- **Find the fix inside a list or code block.** Newly indexed passages include Markdown lists, code blocks, tables and quotes. Older pages may need reindexing to pick up text the previous indexer skipped.
-- **Follow a search hit back to the session.** With the right project and owner access, an agent can read a short digest, step through the timeline, inspect nearby events or fetch part of an imported artifact.
-- **Resume longer sessions.** New multi-part summaries retain a breakdown by segment and up to six decisions, up from three.
-- **Catch missing results.** `sessionmunch status --json` reports mismatched record IDs even when the index and source have equal row counts. [See a worked example](docs/search-integrity.md).
-
-[Compare the two public releases](https://github.com/yourowndog/SessionMunch/compare/v0.1.0...v0.2.1) · [Retrieval tests and limits](#how-we-test-retrieval)
+[Full list of changes](CHANGELOG.md) · [Compare with v0.2.1](https://github.com/yourowndog/SessionMunch/compare/v0.2.1...v0.3.0) · [Retrieval tests and limits](#how-we-test-retrieval)
 
 ## Install
 
-[Download v0.2.1 and its SHA-256 checksums](https://github.com/yourowndog/SessionMunch/releases/tag/v0.2.1). Choose Linux or macOS for x86_64 or ARM64, or the Windows x86_64 ZIP. The [Linux and macOS installer](https://github.com/yourowndog/SessionMunch/blob/v0.2.1/install.sh) verifies the archive before installation.
+[Download v0.3.0 and its SHA-256 checksums](https://github.com/yourowndog/SessionMunch/releases/tag/v0.3.0). Choose Linux or macOS for x86_64 or ARM64, or the Windows x86_64 ZIP. The [Linux and macOS installer](https://github.com/yourowndog/SessionMunch/blob/v0.3.0/install.sh) verifies the archive before installation.
 
 Already using SessionMunch? Back up your data first. If several clients share one server, update and restart that server to get the search fixes. Updating a client alone leaves server-side search unchanged.
 
