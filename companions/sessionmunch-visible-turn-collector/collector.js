@@ -61,7 +61,7 @@
         conversation,
         epoch: newUuid(),
         lastCanonical: new Map(),
-        seenNative: new Set(), liveUser: null, liveFresh: new Set(), initialized: false,
+        seenNative: new Set(), liveUser: null, liveFresh: new Set(), streamed: false, initialized: false,
         elements: new WeakMap(),
         seen: {
           no_conversation_id: new WeakSet(),
@@ -235,7 +235,11 @@
         const streaming = Boolean(global.document.querySelector(profile.globalStreamingSelector));
         const lastUser = found.findLastIndex(x => x.role === "user");
         const uid = ids[lastUser];
-        if (state.initialized && streaming && uid && !state.seenNative.has(uid)) state.liveUser = uid;
+        // A short reply can get its ID and finish between two scans, so the
+        // stream and the new ID need not be seen by the same scan.
+        if (state.initialized && streaming) state.streamed = true;
+        if (state.streamed && uid && !state.seenNative.has(uid)) state.liveUser = uid;
+        if (!streaming && uid) state.streamed = false;
         if (!streaming && state.liveUser && uid === state.liveUser) {
           const last = found.length - 1;
           if (last > lastUser && found[last].role === "assistant" && ids[last] && finality(found[last].element, "assistant") === "final") {
@@ -243,7 +247,8 @@
           }
         }
         for (const id of ids) if (id) state.seenNative.add(id);
-        state.initialized = true;
+        // An empty page is still loading its history.
+        if (found.length > 0) state.initialized = true;
       }
       found.forEach(({ element, role }, index) => {
         if (role !== "user" && role !== "assistant") {

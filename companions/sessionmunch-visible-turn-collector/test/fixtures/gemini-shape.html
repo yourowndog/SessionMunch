@@ -28,6 +28,10 @@ function exchange(id, question, answerHtml, busy = false) {
   setAnswer(el, answerHtml);
   return el;
 }
+function setId(el, id) {
+  if (REACT) el.querySelector("[data-model-response-turn-id]").setAttribute("data-model-response-turn-id", "r_" + id);
+  else { el.id = id; el.querySelector("message-content").id = "message-content-id-r_" + id; }
+}
 function setAnswer(el, html) { el.querySelector(REACT ? "[data-model-response-turn-id]" : ".markdown-main-panel").innerHTML = html; }
 function settle(el) {
   if (REACT) el.querySelector("[data-turn-status]").setAttribute("data-turn-status", "settled");
