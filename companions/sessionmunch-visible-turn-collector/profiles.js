@@ -53,8 +53,9 @@ globalThis.__sessionmunchProfiles = {
   // Two page layouts are live: Angular (`user-query` / `model-response`
   // elements) and React (`section[data-test-id]`). Both render the server's
   // exchange ID, `r_<16 hex>`, on the reply; the prompt has none of its own and
-  // is identified by its exchange ID plus role. Shapes come from published page
-  // samples (December 2026) and are UNVERIFIED on an enrolled chat.
+  // is identified by its exchange ID plus role. The Angular shape was verified
+  // on an enrolled chat (January 2027); the React one comes from published page
+  // samples (December 2026) and is UNVERIFIED there.
   gemini: {
     conversationIdPattern: "^/(?:u/\\d+/)?(?:app|gem/[^/]+)/([A-Za-z0-9_-]+)/?$",
     pathOnly: true,

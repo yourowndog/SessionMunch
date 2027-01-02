@@ -140,6 +140,8 @@ on each reply. The prompt has no ID of its own.
   import, so it stays provisional. This includes the first exchange of a new
   chat, which happens before the chat can be enrolled, and an old reply
   regenerated under the same ID after a page reload.
+- A background tab pauses Gemini's rendering. A reply that arrives there is
+  recorded once the tab is shown.
 - New text under the same exchange ID is a new revision. A new exchange ID is a
   new message.
 - Text is read from the rendered page without buttons, code-block headers,
@@ -148,8 +150,11 @@ on each reply. The prompt has no ID of its own.
   20 seconds, the toolbar icon shows `!` and the status page reports
   `page_shape` as `no_turns` or `no_ids`. Google has probably changed the page.
 
+The Angular layout was checked on a real enrolled chat in January 2027, from
+the page through the capture host and the importer.
+
 **Not yet proven:**
-- the Gemini selectors, and whether regenerating a reply keeps its exchange ID, on a real enrolled chat (the profile follows published page samples);
+- whether regenerating a Gemini reply keeps its exchange ID, and Gemini's React layout, on a real enrolled chat;
 - live enrollment;
 - real provider DOM nesting for the `UNVERIFIED` selectors;
 - the resolver attribute shapes above on today's provider pages (observed live in December 2026, not re-verified here);
