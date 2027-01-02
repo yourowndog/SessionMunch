@@ -200,6 +200,8 @@ cargo build --release -p sessionmunch-cli   # the server under test
 cargo run --release -p sessionmunch-eval -- retrieval --fetch   # full 500
 cargo run -p sessionmunch-eval -- retrieval --sample 10         # smoke
 cargo run --release -p sessionmunch-eval -- retrieval --reranker jev   # A/B the local scorer
+# The real model. Needs OPENROUTER_API_KEY; sends the public dataset's text to OpenRouter.
+cargo run --release -p sessionmunch-eval -- retrieval --reranker jev-hosted --sample 10
 ```
 
 Output: a per-category table on stdout plus

@@ -1114,11 +1114,14 @@ fn cite_text(cites: &[String]) -> String {
     }
 }
 
+/// Heading of the section [`run_session_summary_tick`] appends to a card.
+pub const AI_SUMMARY_HEADING: &str = "## AI summary";
+
 /// The "AI summary" section appended to a card. It names the model, cites
 /// events for every item, and lists what was not summarized and why.
 #[must_use]
 pub fn render_ai_section(report: &SummaryReport) -> String {
-    let mut out = String::from("\n## AI summary\n\n");
+    let mut out = format!("\n{AI_SUMMARY_HEADING}\n\n");
     let _ = writeln!(
         out,
         "_Written by `{}` from the events this card cites, then checked by a deterministic \

@@ -5,7 +5,7 @@ December 31, 2026 · [LongMemEval harness](../../evals/README.md)
 The name `jev` covers two different things. `reranker = "jev"` in SessionMunch
 is a local scorer that counts query words in a result's title and snippet.
 [JEV by TypeSafe](https://openrouter.ai/typesafe/jev-1.14) is a hosted decision
-model. SessionMunch does not call it yet.
+model, now available as `reranker = "jev-hosted"`.
 
 Both reordered the same candidates: up to 30 per question, from zero-LLM word
 search without embeddings, on all 470 scored questions. The answer was among
@@ -30,6 +30,16 @@ running inside the server gave hit@1 0.409.
 Hosted JEV took 0.31 seconds per request at the median and 0.43 at p95 with
 page text, ten pages per request, 16 requests at a time. The page-text run cost
 $0.19. Prompts were fixed before the run and not tuned.
+
+## The shipped setting
+
+January 2, 2027. `reranker = "jev-hosted"` words the question for any page, not
+only sessions, and requires zero-retention, no-data-collection routing. With
+that request on the same candidates and page text, hit@1 was 0.621 and hit@3
+0.696, within one point of the table above, at 0.28 seconds median and $0.19
+for all 470 questions.
+
+## Limits
 
 These are public chat histories, not real SessionMunch questions. The run used
 no embeddings, so it does not describe an install with the local embedding

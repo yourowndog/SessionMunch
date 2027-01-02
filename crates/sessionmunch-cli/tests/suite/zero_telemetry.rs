@@ -69,6 +69,23 @@ fn default_configuration_is_strictly_local_only() {
 }
 
 #[test]
+fn hosted_jev_refuses_to_start_without_its_key() {
+    let data_dir = tempfile::TempDir::new().expect("tempdir");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sessionmunch"))
+        .args(["serve", "--transport", "http", "--bind", "127.0.0.1:0"])
+        .env("SESSIONMUNCH_DATA_DIR", data_dir.path())
+        .env("SESSIONMUNCH_EMBEDDING_PROVIDER", "none")
+        .env("SESSIONMUNCH_RERANKER", "jev-hosted")
+        .env_remove("SESSIONMUNCH_LLM_PROVIDER")
+        .env_remove("OPENROUTER_API_KEY")
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("OPENROUTER_API_KEY"), "{stderr}");
+}
+
+#[test]
 fn non_loopback_bind_requires_auth_or_explicit_override() {
     let bin = env!("CARGO_BIN_EXE_sessionmunch");
     let data_dir = tempfile::TempDir::new().expect("tempdir");

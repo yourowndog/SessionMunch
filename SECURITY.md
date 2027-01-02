@@ -119,7 +119,11 @@ what the project is and is not designed to defend against.
   score validation, a timeout, and a four-call concurrency cap limit control and
   availability impact, but they do not make a cloud provider private. Leave
   reranking off or use a local provider when queries or recalled snippets must
-  not leave the server.
+  not leave the server. `SESSIONMUNCH_RERANKER=jev-hosted` sends more: the query,
+  and the title and up to 4,000 bytes of each candidate page, to OpenRouter.
+  Titles and page text pass the sanitizer again before leaving, the query does
+  not, and every request requires zero-data-retention routing. It reads only
+  `OPENROUTER_API_KEY`, so a key set for another role cannot enable it.
 
 - **Published executable integrity.** Docker wrapper and standalone hook
   installs use GitHub Release assets with SHA-256 companions. GitHub Actions

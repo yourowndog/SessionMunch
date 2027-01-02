@@ -4,6 +4,7 @@
 
 mod extra_headers_on_the_wire;
 mod fallback_provider;
+mod jev_hosted;
 mod jev_real_query_eval;
 mod openai_compat_embedder;
 mod openai_compat_strict;

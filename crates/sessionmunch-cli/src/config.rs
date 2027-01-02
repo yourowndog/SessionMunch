@@ -45,13 +45,14 @@ pub const DEFAULT_PROJECT: &str = sessionmunch_core::DEFAULT_PROJECT_NAME;
 /// field / `SESSIONMUNCH_RERANKER`.
 ///
 /// `None` is the unset default. `Llm` requires a configured LLM provider
-/// at serve time. `Jev` is accepted by config only; the reranker wiring
-/// lands in a later slice (A2).
+/// at serve time. `Jev` scores words in process. `JevHosted` sends the query
+/// and page text to TypeSafe's JEV model and requires `OPENROUTER_API_KEY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RerankerChoice {
     None,
     Llm,
     Jev,
+    JevHosted,
 }
 
 /// Config-file representation of retention settings.
@@ -331,12 +332,12 @@ pub struct Config {
     pub gemini_safe_schemas: bool,
     /// Opt-in post-RRF reranker for `memory_query`. Supported choices:
     /// `"llm"` (LLM-as-judge over the configured LLM provider, so it
-    /// requires `SESSIONMUNCH_LLM_PROVIDER` too) and `"jev"` (the Jev
-    /// reranker; accepted here, wiring lands in A2). Off by default - it
-    /// puts an LLM call on the search hot path, trading latency for
-    /// recall at the top of the ranking. On any error or timeout the
+    /// requires `SESSIONMUNCH_LLM_PROVIDER` too), `"jev"` (an in-process
+    /// word-overlap scorer) and `"jev-hosted"` (TypeSafe's JEV model through
+    /// OpenRouter; sends queries and page text off the machine and requires
+    /// `OPENROUTER_API_KEY`). Off by default. On any error or timeout the
     /// query preserves the fused, authority-adjusted order. Set with
-    /// `SESSIONMUNCH_RERANKER=llm` or `SESSIONMUNCH_RERANKER=jev`.
+    /// `SESSIONMUNCH_RERANKER`.
     pub reranker: Option<String>,
     /// Optional embedding provider (`openai`, `voyage`, `google` / `gemini`,
     /// or `openai-compat`).
@@ -467,6 +468,7 @@ pub struct RuntimeEnv {
     copilot_client_id: Option<String>,
     voyage_api_key: Option<SecretString>,
     opencode_api_key: Option<SecretString>,
+    openrouter_api_key: Option<SecretString>,
     backup_dir: Option<String>,
 }
 
@@ -511,6 +513,7 @@ impl RuntimeEnv {
             copilot_client_id: env_string("SESSIONMUNCH_COPILOT_CLIENT_ID"),
             voyage_api_key: env_secret("VOYAGE_API_KEY"),
             opencode_api_key: env_secret("OPENCODE_API_KEY"),
+            openrouter_api_key: env_secret("OPENROUTER_API_KEY"),
             // Raw, not `env_string`: callers apply their own blank handling
             // and the legacy `AI_MEMORY_` alias never applied to it.
             backup_dir: env_raw("SESSIONMUNCH_BACKUP_DIR"),
@@ -1608,16 +1611,27 @@ impl Config {
     ///
     /// # Errors
     /// Returns [`LlmError::NotConfigured`] for any value other than
-    /// `llm` or `jev` (case-insensitive) or empty.
+    /// `llm`, `jev` or `jev-hosted` (case-insensitive) or empty.
     pub fn reranker_choice(&self) -> LlmResult<RerankerChoice> {
         match non_empty(self.reranker.as_deref()).map(str::to_ascii_lowercase) {
             None => Ok(RerankerChoice::None),
             Some(v) if v == "llm" => Ok(RerankerChoice::Llm),
             Some(v) if v == "jev" => Ok(RerankerChoice::Jev),
+            Some(v) if v == "jev-hosted" => Ok(RerankerChoice::JevHosted),
             Some(other) => Err(LlmError::NotConfigured(format!(
-                "SESSIONMUNCH_RERANKER={other} is not supported (only `llm` and `jev`)"
+                "SESSIONMUNCH_RERANKER={other} is not supported (only `llm`, `jev` and `jev-hosted`)"
             ))),
         }
+    }
+
+    /// Credential for `reranker = "jev-hosted"`. Only its own variable counts:
+    /// a key configured for another role must not start sending pages out.
+    #[must_use]
+    pub fn hosted_jev_auth(&self) -> ProviderAuth {
+        ProviderAuth::required_api_key_from_env(
+            "OPENROUTER_API_KEY",
+            self.runtime_env.openrouter_api_key.clone(),
+        )
     }
 
     /// Build the configured embedder settings, if hybrid search is enabled.
@@ -2589,6 +2603,11 @@ mod tests {
             assert_eq!(cfg.reranker_choice().unwrap(), RerankerChoice::Jev);
         }
         let cfg = Config {
+            reranker: Some(" JEV-Hosted ".into()),
+            ..Config::default()
+        };
+        assert_eq!(cfg.reranker_choice().unwrap(), RerankerChoice::JevHosted);
+        let cfg = Config {
             reranker: Some("cross-encoder".into()),
             ..Config::default()
         };
@@ -2597,6 +2616,27 @@ mod tests {
             err.to_string()
                 .contains("SESSIONMUNCH_RERANKER=cross-encoder")
         );
+    }
+
+    #[test]
+    fn hosted_jev_accepts_only_its_own_key() {
+        let with_env = |runtime_env| Config {
+            runtime_env,
+            ..Config::default()
+        };
+        let other_keys = with_env(RuntimeEnv {
+            llm_api_key: Some(SecretString::from("sk-llm")),
+            openai_api_key: Some(SecretString::from("sk-openai")),
+            ..RuntimeEnv::default()
+        });
+        let err = other_keys.hosted_jev_auth().require_api_key().unwrap_err();
+        assert!(err.to_string().contains("OPENROUTER_API_KEY"));
+
+        let own_key = with_env(RuntimeEnv {
+            openrouter_api_key: Some(SecretString::from("sk-or")),
+            ..RuntimeEnv::default()
+        });
+        assert!(own_key.hosted_jev_auth().require_api_key().is_ok());
     }
 
     #[test]

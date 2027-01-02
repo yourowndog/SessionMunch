@@ -36,13 +36,16 @@ pub enum EvalEmbeddings {
     Local,
 }
 
-/// Which provider-free reranker the eval server runs with.
+/// Which reranker the eval server runs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum EvalReranker {
     /// Fused order as shipped by default.
     None,
     /// `SESSIONMUNCH_RERANKER=jev`: the in-process term-coverage scorer.
     Jev,
+    /// `SESSIONMUNCH_RERANKER=jev-hosted`: the real model. Needs
+    /// `OPENROUTER_API_KEY` and sends the public dataset's text out.
+    JevHosted,
 }
 
 impl EvalServer {
@@ -100,8 +103,14 @@ impl EvalServer {
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("LLM_API_KEY");
-        if reranker == EvalReranker::Jev {
-            cmd.env("SESSIONMUNCH_RERANKER", "jev");
+        match reranker {
+            EvalReranker::None => {}
+            EvalReranker::Jev => {
+                cmd.env("SESSIONMUNCH_RERANKER", "jev");
+            }
+            EvalReranker::JevHosted => {
+                cmd.env("SESSIONMUNCH_RERANKER", "jev-hosted");
+            }
         }
         match embeddings {
             EvalEmbeddings::None => {

@@ -44,6 +44,10 @@ In **v0.1**, the live optional reranker is an LLM relevance pass configured with
 
 The v0.2.0 source supports `reranker = "jev"`. JEV scores distinct query terms in candidate titles and snippets, giving more weight to title matches. It runs locally on an existing shortlist without a model call. On the public LongMemEval-S test it lowered first-place hits from 53% to 41%, so leave it off unless your own tests show a gain. It is not the hosted JEV model; see the [comparison](benchmarks/jev-rerank-2026-12-31.md). The v0.1.0 binaries support optional LLM reranking and predate JEV. See the [evaluation and limits](benchmarks/retrieval-2026-12-27.md).
 
+### Hosted JEV
+
+`reranker = "jev-hosted"` uses TypeSafe's JEV model through OpenRouter. It raised first-place hits from 53% to 62% on the same test, but sends queries and page text off the machine. It is off by default and needs `OPENROUTER_API_KEY`. See [what is sent](configuration.md#hosted-jev-reranking-sends-text-off-the-machine).
+
 ---
 
 ## So what should I configure?

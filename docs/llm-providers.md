@@ -143,6 +143,10 @@ preserves the normal order. `global=true` and supplemental global-preference
 hits keep their existing non-RRF ranking. Concurrent provider calls are capped
 at four; saturated queries keep their local ranking without waiting.
 
+`SESSIONMUNCH_RERANKER=jev-hosted` needs no LLM provider. It uses a dedicated
+decision model through OpenRouter and its own `OPENROUTER_API_KEY`; see
+[what it sends](configuration.md#hosted-jev-reranking-sends-text-off-the-machine).
+
 Embeddings are optional and separate from the LLM provider. Set
 `SESSIONMUNCH_EMBEDDING_PROVIDER=openai`, `voyage`, `google`/`gemini`, or
 `openai-compat` when you want vector retrieval in addition to FTS5 + entity +
